@@ -91,6 +91,7 @@ var (
 	setForegroundWindow = trayUser32.NewProc("SetForegroundWindow")
 	loadIcon            = trayUser32.NewProc("LoadIconW")
 	getCursorPos        = trayUser32.NewProc("GetCursorPos")
+	unregisterClass     = trayUser32.NewProc("UnregisterClassW")
 	shellNotifyIcon     = trayShell32.NewProc("Shell_NotifyIconW")
 	getModuleHandle     = trayKernel32.NewProc("GetModuleHandleW")
 	trayWindows         sync.Map
@@ -107,18 +108,23 @@ const (
 
 // Tray owns one notification-area icon and its native message thread.
 type Tray struct {
-	hwnd     uintptr
+	ops      trayOperations
 	events   chan TrayAction
 	done     chan struct{}
 	ready    chan error
-	closeMu  sync.Mutex
-	closing  bool
+	closer   *trayCloseController
 	closeErr error
 }
 
 // StartTray creates one native icon and menu on a dedicated Windows message thread.
 func StartTray() (*Tray, error) {
+	return startTray(&win32TrayOperations{})
+}
+
+func startTray(ops trayOperations) (*Tray, error) {
 	t := &Tray{events: make(chan TrayAction, 4), done: make(chan struct{}), ready: make(chan error, 1)}
+	t.ops = ops
+	t.closer = &trayCloseController{done: t.done, request: t.ops.requestClose, result: func() error { return t.closeErr }}
 	go t.messageThread()
 	if err := <-t.ready; err != nil {
 		<-t.done
@@ -132,107 +138,85 @@ func (t *Tray) Events() <-chan TrayAction { return t.events }
 
 // Close removes the icon and releases native resources. It is safe to repeat.
 func (t *Tray) Close() error {
-	t.closeMu.Lock()
-	select {
-	case <-t.done:
-		err := t.closeErr
-		t.closeMu.Unlock()
-		return err
-	default:
-	}
-	if !t.closing {
-		r, _, e := postMessage.Call(t.hwnd, wmClose, 0, 0)
-		if r == 0 {
-			t.closeMu.Unlock()
-			return nativeError("PostMessageW(WM_CLOSE)", e)
-		}
-		t.closing = true
-	}
-	t.closeMu.Unlock()
-	<-t.done
-	return t.closeErr
+	return t.closer.close()
 }
 func (t *Tray) messageThread() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(t.done)
 	defer close(t.events)
+	t.closeErr = runTrayLifecycle(t.ops, func(err error) { t.ready <- err }, func(action TrayAction) {
+		select {
+		case t.events <- action:
+		default:
+		}
+	})
+}
+
+type win32TrayOperations struct {
+	hwnd      uintptr
+	menu      uintptr
+	instance  uintptr
+	className *uint16
+	data      notifyIconData
+}
+
+func (o *win32TrayOperations) createWindow() error {
 	instance, _, e := getModuleHandle.Call(0)
 	if instance == 0 {
-		t.ready <- nativeError("GetModuleHandleW", e)
-		return
+		return nativeError("GetModuleHandleW", e)
 	}
 	className, _ := syscall.UTF16PtrFromString("PasteSlotTrayPrototypeWindow")
 	wc := wndClassEx{size: uint32(unsafe.Sizeof(wndClassEx{})), wndProc: trayCallback, instance: instance, className: className}
 	if r, _, e := registerClassEx.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
-		t.ready <- nativeError("RegisterClassExW", e)
-		return
+		return nativeError("RegisterClassExW", e)
 	}
 	hwnd, _, e := createWindowEx.Call(0, uintptr(unsafe.Pointer(className)), 0, 0, 0, 0, 0, 0, 0, 0, instance, 0)
 	if hwnd == 0 {
-		t.ready <- nativeError("CreateWindowExW", e)
-		return
+		unregisterClass.Call(uintptr(unsafe.Pointer(className)), instance)
+		return nativeError("CreateWindowExW", e)
 	}
-	t.hwnd = hwnd
+	o.hwnd, o.instance, o.className = hwnd, instance, className
+	return nil
+}
+
+func (o *win32TrayOperations) createMenu(dispatch func(TrayAction)) error {
 	menu, _, e := createPopupMenu.Call()
 	if menu == 0 {
-		destroyWindow.Call(hwnd)
-		t.ready <- nativeError("CreatePopupMenu", e)
-		return
+		return nativeError("CreatePopupMenu", e)
 	}
 	if err := appendTrayMenu(menu); err != nil {
 		destroyMenu.Call(menu)
-		destroyWindow.Call(hwnd)
-		t.ready <- err
-		return
+		return err
 	}
+	o.menu = menu
+	trayWindows.Store(o.hwnd, trayWindow{menu: menu, dispatch: dispatch})
+	return nil
+}
+
+func (o *win32TrayOperations) addIcon() error {
 	icon, _, e := loadIcon.Call(0, idiApplication)
 	if icon == 0 {
-		destroyMenu.Call(menu)
-		destroyWindow.Call(hwnd)
-		t.ready <- nativeError("LoadIconW", e)
-		return
+		return nativeError("LoadIconW", e)
 	}
-	data := notifyIconData{size: uint32(unsafe.Sizeof(notifyIconData{})), hwnd: hwnd, id: trayIconID, flags: nifMessage | nifIcon | nifTip, callbackMessage: wmAppTray, icon: icon}
-	copy(data.tip[:], syscall.StringToUTF16("PasteSlot tray prototype"))
-	var iconLife trayIconLifecycle
-	if err := iconLife.add(func() error {
-		r, _, e := shellNotifyIcon.Call(nimAdd, uintptr(unsafe.Pointer(&data)))
-		if r == 0 {
-			return nativeError("Shell_NotifyIconW(NIM_ADD)", e)
-		}
-		return nil
-	}); err != nil {
-		destroyMenu.Call(menu)
-		destroyWindow.Call(hwnd)
-		t.ready <- err
-		return
+	o.data = notifyIconData{size: uint32(unsafe.Sizeof(notifyIconData{})), hwnd: o.hwnd, id: trayIconID, flags: nifMessage | nifIcon | nifTip, callbackMessage: wmAppTray, icon: icon}
+	copy(o.data.tip[:], syscall.StringToUTF16("PasteSlot tray prototype"))
+	r, _, e := shellNotifyIcon.Call(nimAdd, uintptr(unsafe.Pointer(&o.data)))
+	if r == 0 {
+		return nativeError("Shell_NotifyIconW(NIM_ADD)", e)
 	}
-	trayWindows.Store(hwnd, trayWindow{tray: t, menu: menu, data: data})
-	t.ready <- nil
-	defer func() {
-		trayWindows.Delete(hwnd)
-		if err := iconLife.delete(func() error {
-			r, _, e := shellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(&data)))
-			if r == 0 {
-				return nativeError("Shell_NotifyIconW(NIM_DELETE)", e)
-			}
-			return nil
-		}); err != nil && t.closeErr == nil {
-			t.closeErr = err
-		}
-		destroyMenu.Call(menu)
-		destroyWindow.Call(hwnd)
-	}()
+	return nil
+}
+
+func (o *win32TrayOperations) run() error {
 	for {
 		var msg trayMsg
 		r, _, e := getMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
 		switch int32(uint32(r)) {
 		case -1:
-			t.closeErr = nativeError("GetMessageW", e)
-			return
+			return nativeError("GetMessageW", e)
 		case 0:
-			return
+			return nil
 		default:
 			translateMessage.Call(uintptr(unsafe.Pointer(&msg)))
 			dispatchMessage.Call(uintptr(unsafe.Pointer(&msg)))
@@ -240,10 +224,47 @@ func (t *Tray) messageThread() {
 	}
 }
 
+func (o *win32TrayOperations) requestClose() error {
+	r, _, e := postMessage.Call(o.hwnd, wmClose, 0, 0)
+	if r == 0 {
+		return nativeError("PostMessageW(WM_CLOSE)", e)
+	}
+	return nil
+}
+
+func (o *win32TrayOperations) deleteIcon() error {
+	r, _, e := shellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(&o.data)))
+	if r == 0 {
+		return nativeError("Shell_NotifyIconW(NIM_DELETE)", e)
+	}
+	return nil
+}
+
+func (o *win32TrayOperations) destroyMenu() error {
+	r, _, e := destroyMenu.Call(o.menu)
+	if r == 0 {
+		return nativeError("DestroyMenu", e)
+	}
+	o.menu = 0
+	return nil
+}
+
+func (o *win32TrayOperations) destroyWindow() error {
+	trayWindows.Delete(o.hwnd)
+	r, _, e := destroyWindow.Call(o.hwnd)
+	if r == 0 {
+		return nativeError("DestroyWindow", e)
+	}
+	if r, _, e = unregisterClass.Call(uintptr(unsafe.Pointer(o.className)), o.instance); r == 0 {
+		return nativeError("UnregisterClassW", e)
+	}
+	o.hwnd = 0
+	return nil
+}
+
 type trayWindow struct {
-	tray *Tray
-	menu uintptr
-	data notifyIconData
+	menu     uintptr
+	dispatch func(TrayAction)
 }
 
 func appendTrayMenu(menu uintptr) error {
@@ -279,17 +300,11 @@ func trayWindowProc(hwnd uintptr, msg uint32, w, l uintptr) uintptr {
 			setForegroundWindow.Call(hwnd)
 			selected, _, _ := trackPopupMenu.Call(s.menu, tpmRightButton|tpmReturnCmd, uintptr(uint32(p.x)), uintptr(uint32(p.y)), 0, hwnd, 0)
 			postMessage.Call(hwnd, wmNull, 0, 0)
-			a := trayActionForCommand(selected)
-			if a != 0 {
-				select {
-				case s.tray.events <- a:
-				default:
-				}
-			}
+			dispatchTrayCommand(selected, s.dispatch)
 		}
 		return 0
 	case wmClose:
-		destroyWindow.Call(hwnd)
+		postQuitMessage.Call(0)
 		return 0
 	case wmDestroy:
 		postQuitMessage.Call(0)
@@ -311,6 +326,12 @@ func trayActionForCommand(command uintptr) TrayAction {
 		return TrayQuitAction
 	default:
 		return 0
+	}
+}
+
+func dispatchTrayCommand(command uintptr, dispatch func(TrayAction)) {
+	if action := trayActionForCommand(command); action != 0 && dispatch != nil {
+		dispatch(action)
 	}
 }
 
