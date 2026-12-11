@@ -61,6 +61,23 @@ Keep packages small and organized around ownership. Do not introduce service/con
 - Treat GOUI clipboard support and in-window keyboard shortcuts as UI capabilities. They do not by themselves provide OS-level global hotkeys, a system tray, focus restoration, or injected paste.
 - Do not claim native integration is supported until the adapter has been exercised on the target OS.
 
+### GOUI v0.8.2 reference baseline
+
+PasteSlot pins [GOUI](https://github.com/golang-gui/goui) v0.8.2 in `go.mod`. The project requires Go 1.24 or newer. GOUI is pre-1.0 and its public API evolves, so use the documentation for the pinned release:
+
+- [v0.8.2 module documentation](https://pkg.go.dev/github.com/golang-gui/goui@v0.8.2)
+- [Getting started and platform requirements](https://golang-gui.github.io/getting-started/)
+- [Declarative app and window API (`ui`)](https://pkg.go.dev/github.com/golang-gui/goui@v0.8.2/ui), including `ui.Run`, `ui.Window`, view composition, and UI dispatch.
+- [Widget, event, and window API (`gui`)](https://pkg.go.dev/github.com/golang-gui/goui@v0.8.2/gui).
+
+GOUI supports builds with `CGO_ENABLED=0`, but it loads native system libraries at runtime. The documented v0.8.2 environments are:
+
+- **Windows x64:** Win32 windows and DirectWrite.
+- **macOS Apple Silicon:** AppKit and Core Text.
+- **Linux x64 on X11:** requires X11, GL, GLib, Fontconfig, Pango/Cairo, and GTK runtime libraries. Wayland sessions use XWayland and must be validated on the target desktop.
+
+Packaging, signing, and native behavior still need platform-specific verification. These UI APIs do not establish OS-level global-hotkey registration, a system tray, focus restoration, or injected paste. Keep those capabilities in platform adapters and verify them separately as required by the spec.
+
 ## Platform integration
 
 - Keep global shortcut registration, tray lifecycle, foreground-target handling, clipboard operations, simulated copy/paste, and startup behavior behind narrow adapter contracts.
