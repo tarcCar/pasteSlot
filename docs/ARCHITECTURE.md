@@ -1,0 +1,156 @@
+# PasteSlot Architecture
+
+## 1. Design goals
+
+- Keep slot/configuration and workflow logic independent of operating-system APIs.
+- Reuse one GOUI popup and settings UI.
+- Put global hotkeys, tray, clipboard, focus, copy/paste simulation, and startup integration behind narrow platform interfaces.
+- Use local JSON and event-driven operation; avoid a server, database, clipboard monitor, and busy loops.
+- Prefer simple boundaries that can be validated by the Windows proof of concept.
+
+## 2. Capability evidence and constraints
+
+The [official GOUI repository](https://github.com/golang-gui/goui) describes a native Go UI for Windows, macOS, and Linux, native rendering/text, clipboard operations, windows, menus/overlays, shortcuts/input, and an evolving `v0.x` API. The official feature list does **not** claim an OS-level global-hotkey registration service or a system-tray API. In-window shortcuts and commands are not equivalent to global shortcuts. Therefore, those responsibilities belong to platform adapters unless a specific official API is verified in code and covered by the POC.
+
+The official documentation reports Linux reference memory only (minimal GOUI app: 58.8 MiB RSS / 28.6 MiB PSS) and notes platform dependencies. Do not promise a PasteSlot memory figure before measuring the whole process set on each target. Pin GOUI and review upgrades.
+
+## 3. Runtime shape
+
+```text
+                           ┌────────────────────────┐
+                           │       GOUI UI          │
+                           │ shared popup/settings  │
+                           └───────────┬────────────┘
+                                       │ typed app actions/state
+┌──────────────────┐       ┌───────────▼────────────┐       ┌──────────────────┐
+│ Platform adapter │◄─────►│     App coordinator   │◄─────►│ JSON repository  │
+│ hotkey/tray/etc. │       │ workflows + validation│       │ local config     │
+└──────────────────┘       └────────────────────────┘       └──────────────────┘
+```
+
+The app coordinator owns state transitions and workflow policy. UI callbacks send typed intents; UI does not call OS APIs or modify files directly. Adapter events are delivered to the coordinator/UI on the GOUI-supported UI thread. Confirm thread-affinity and window lifecycle APIs against the pinned GOUI version during POC; do not assume an unverified method.
+
+## 4. Suggested source layout
+
+```text
+cmd/pasteslot/main.go
+internal/app/                 # lifecycle, coordinator, actions
+internal/config/              # schema, defaults, validation, migrations
+internal/slots/               # slot model and use cases
+internal/persistence/         # atomic JSON load/save and path selection
+internal/platform/platform.go # interfaces and shared result types
+internal/platform/windows/    # first adapter
+internal/platform/darwin/     # later adapter
+internal/platform/linux/      # later adapter; separate X11/Wayland capabilities
+internal/ui/                  # GOUI app, shared popup, settings, tray-facing actions
+```
+
+Avoid package splitting beyond useful ownership boundaries. Keep OS build constraints in adapter packages and ensure unsupported platform builds fail clearly rather than silently selecting a stub that claims support.
+
+## 5. Core model
+
+```go
+type Slot struct {
+    ID      string `json:"id"`
+    Name    string `json:"name"`
+    QuickKey string `json:"quickKey,omitempty"`
+    Text    string `json:"text"`
+}
+
+type Config struct {
+    Version   int      `json:"version"`
+    Settings  Settings `json:"settings"`
+    Shortcuts Shortcuts `json:"shortcuts"`
+    Slots     []Slot   `json:"slots"`
+}
+```
+
+Types are illustrative; settle exact fields with validation and migration needs before implementation. Slot IDs are stable and independent of array position. Do not keep redundant fields unless their relationship is validated.
+
+## 6. Platform boundary
+
+Define capabilities from observed requirements, not one large interface that promises unsupported behavior. A conceptual boundary is:
+
+```go
+type Platform interface {
+    RegisterHotkeys(ctx context.Context, bindings []HotkeyBinding) error
+    Events() <-chan PlatformEvent
+    ShowTray(ctx context.Context, actions []TrayAction) error
+    CaptureForeground(ctx context.Context) (ForegroundToken, error)
+    ReadClipboardText(ctx context.Context) (string, error)
+    WriteClipboardText(ctx context.Context, text string) error
+    RequestCopy(ctx context.Context, target ForegroundToken) error
+    PasteText(ctx context.Context, target ForegroundToken, text string) error
+    Close() error
+}
+```
+
+This is a design sketch, not a GOUI or OS API contract. Refine it after POC. In particular:
+
+- Separate shortcut registration outcome from shortcut events; report conflicts and permission denial.
+- Tray may be a distinct capability so it can fail independently.
+- Clipboard snapshot/restore semantics must account for ownership and delayed reads. Avoid guaranteeing restoration until tested.
+- `ForegroundToken` should be opaque to shared code. The OS adapter owns its representation/lifetime.
+- A copy request must distinguish fresh capture from stale clipboard contents. A timestamp/hash alone may not prove the selected text was copied; use platform-specific evidence and explain limitations.
+- Paste may require writing the clipboard then simulating a paste key. The adapter coordinates focus and timing and reports partial failure.
+- Capabilities should expose unsupported operation explicitly for platforms where OS policy prevents it.
+
+Prefer context cancellation, bounded waits, and explicit errors. Do not block the GOUI event thread while waiting on clipboard or native input operations.
+
+## 7. Workflows
+
+### Paste
+
+1. Adapter emits paste-hotkey event.
+2. Coordinator requests/captures foreground token and opens shared popup in paste mode.
+3. User selects a non-empty slot; coordinator starts a paste operation and prevents duplicate triggers.
+4. UI hides/closes according to proven GOUI window behavior; adapter restores target focus where supported and performs paste.
+5. Report success/failure. Apply clipboard restoration only according to tested adapter semantics.
+
+### Save selected text
+
+1. Adapter emits save-hotkey event and captures target token.
+2. Coordinator asks adapter to request a copy; it waits for a bounded, fresh clipboard result.
+3. On success, coordinator opens the same popup in save mode with captured text held in transient memory.
+4. Selection updates the slot and persists the new config. Cancel drops transient text and changes nothing.
+5. Never log the transient text.
+
+## 8. JSON persistence
+
+- Resolve the platform-specific user config directory using documented OS conventions; filenames and permissions are adapter/path concerns.
+- Load with a strict schema/version check. Migrate known older versions explicitly; reject unknown future versions safely.
+- Validate unique slot IDs, unique non-empty quick keys, and non-conflicting shortcuts before activating a config.
+- Save to a temporary file in the same directory, flush and close, then atomically replace where supported. Preserve a backup or invalid input when recovery is needed.
+- Serialize writes so concurrent UI edits cannot overwrite newer data. UI settings reload/edit conflict behavior should be explicit.
+- MVP reads external JSON edits on next launch; no watcher is required.
+
+## 9. UI composition
+
+- One popup view receives a mode (`Paste` or `Save`), slots, selected index, and callbacks.
+- Mode changes title, explanatory text, and selection action only; layout and keyboard behavior remain shared.
+- Settings view edits slots, shortcuts, overwrite preference, and supported startup preference.
+- UI must use GOUI's documented declarative `ui` or widget APIs from the pinned version. Confirm popup/window lifecycle, focus control, key dispatch, and interaction with native adapter events in POC.
+- Do not assume GOUI's ordinary window positioning or transparency APIs can create an always-on-top global popup with correct focus behavior until tested.
+
+## 10. Platform rollout
+
+### Windows first
+
+Validate global shortcut registration, tray lifecycle, foreground capture/restore, clipboard write/read, explicit copy, synthesized paste, packaging, high-DPI behavior, and memory. Use the native Windows APIs through a small Go adapter or maintained Go bindings selected during POC. Avoid unsafe calls without lifetime/error handling.
+
+### macOS
+
+Implement a separate adapter after Windows workflow is stable. Verify global shortcut mechanism, status item, paste/copy input permission requirements, app identity/signing, and clipboard restoration. Report and request permissions only when needed.
+
+### Linux
+
+Start with an explicitly scoped X11 adapter if product requirements allow. Investigate system tray conventions and runtime libraries. Wayland is a separate feasibility/support gate: portal availability, compositor behavior, global shortcut support, focus control, and input simulation must be individually tested. Do not imply GOUI's Linux/X11 rendering means global integration works on Wayland.
+
+## 11. Reliability and privacy
+
+- Single-instance ownership prevents duplicate hotkey registration and tray icons.
+- Startup errors and lost hotkey registrations are visible from settings/tray.
+- Cancellation never mutates slot data.
+- Paste operations are serialized; popup repeats cannot launch concurrent clipboard writes.
+- No background clipboard listener, telemetry, network request, or sensitive-content logging.
+- Plain JSON is not encrypted. Make this clear in product docs.

@@ -1,0 +1,77 @@
+# PasteSlot Implementation Tasks
+
+Tasks are ordered by dependency. Each implementation task should include focused tests for its logic; the project owner can decide when to run the broader verification suite. Do not mark a platform supported based on compilation alone.
+
+## Phase 0 — Verify GOUI and Windows feasibility
+
+- [ ] 0.1 Pin a GOUI release and record the repository URL, version, Go version requirement, runtime libraries, and relevant API docs in the project notes.
+- [ ] 0.2 Build a minimal GOUI window and shared list-based popup on Windows; verify popup show/hide, keyboard focus, key events, click handling, and thread rules.
+- [ ] 0.3 Prototype Windows global shortcut registration and conflict reporting behind a small adapter; verify unregister on shutdown and configurable bindings.
+- [ ] 0.4 Prototype tray icon/menu independently of GOUI; verify one icon per process and clean shutdown.
+- [ ] 0.5 Prototype target capture, clipboard snapshot/write, focus restoration, and paste into Notepad, a browser text field, and a terminal. Record elevated-app limitations and clipboard restoration results.
+- [ ] 0.6 Prototype explicit selected-text capture using a copy request; detect timeout/stale clipboard and verify cancel/overwrite behavior.
+- [ ] 0.7 Measure idle/private memory, popup-visible memory, process-tree memory if helpers exist, p95 shortcut-to-popup latency, idle CPU, and executable size. Record hardware, OS, build flags, method, and results against SPEC.md targets.
+- [ ] 0.8 Decide GOUI/adapter feasibility. If a required behavior fails or targets are missed, record evidence and revise SPEC/ARCHITECTURE before proceeding.
+
+## Phase 1 — Shared core and configuration
+
+- [ ] 1.1 Create Go module, package layout, pinned GOUI dependency, build metadata, and Windows-only initial entry point.
+- [ ] 1.2 Define slot, settings, shortcut, and versioned config types with stable IDs and documented defaults.
+- [ ] 1.3 Implement config path resolution for Windows and first-run defaults.
+- [ ] 1.4 Implement JSON load, strict validation, known-version migration, and invalid-file recovery behavior.
+- [ ] 1.5 Implement atomic serialized JSON writes and error reporting.
+- [ ] 1.6 Implement slot use cases: create/update, quick-key uniqueness, empty-slot handling, and overwrite policy.
+- [ ] 1.7 Add unit tests for defaults, malformed/unknown config, Unicode/multiline strings, duplicate keys/IDs, migrations, and write failures.
+
+## Phase 2 — App coordination and UI
+
+- [ ] 2.1 Define typed app actions/events and a coordinator that owns popup mode, selection, transient captured text, and operation status.
+- [ ] 2.2 Define narrow platform capability interfaces and result/error types based on POC evidence; include unsupported and permission/conflict states.
+- [ ] 2.3 Implement the shared GOUI popup in paste/save modes using APIs from the pinned version.
+- [ ] 2.4 Implement click, quick-key, arrow/Enter, Escape, empty-slot, and visible focus behavior.
+- [ ] 2.5 Implement settings UI for slot names/text/keys, paste/save shortcuts, overwrite confirmation, and platform-supported startup behavior.
+- [ ] 2.6 Verify all UI updates from platform events happen through GOUI-supported thread dispatch; avoid blocking UI callbacks.
+- [ ] 2.7 Add UI/coordinator tests for mode changes, cancellation, duplicate action suppression, and successful selection.
+
+## Phase 3 — Windows MVP integration
+
+- [ ] 3.1 Implement single-instance lifecycle and Windows platform adapter.
+- [ ] 3.2 Register configured paste/save hotkeys; show conflicts and recover when user changes bindings.
+- [ ] 3.3 Implement tray icon/menu with Settings, applicable popup action, startup toggle if supported, and Quit.
+- [ ] 3.4 Implement foreground token capture/restore, clipboard handling, and text paste; preserve clipboard only with proven safe behavior.
+- [ ] 3.5 Implement explicit copy capture with freshness/timeout handling; never save stale clipboard data as new selection.
+- [ ] 3.6 Wire the paste workflow end-to-end: hotkey → shared popup → selection → return focus → paste.
+- [ ] 3.7 Wire the save workflow end-to-end: hotkey → explicit copy → shared popup → selection → durable save.
+- [ ] 3.8 Add startup behavior only if it can be enabled/disabled and observed accurately.
+- [ ] 3.9 Handle errors in settings/tray without logging slot or clipboard contents.
+- [ ] 3.10 Run SPEC acceptance criteria on a clean Windows profile; document unsupported target applications and privilege cases.
+
+## Phase 4 — Hardening and release
+
+- [ ] 4.1 Test restart persistence, corrupt-file recovery, interrupted writes, repeated hotkey activation, and clean quit.
+- [ ] 4.2 Measure resource/latency acceptance targets with a reproducible method and publish results.
+- [ ] 4.3 Package Windows app with icon/version metadata and clear install/uninstall behavior.
+- [ ] 4.4 Document JSON format, config path, shortcut defaults, privacy, plain-text storage, permissions, and known limitations.
+- [ ] 4.5 Review pinned GOUI/API use and license notices before release.
+
+## Phase 5 — macOS
+
+- [ ] 5.1 Research and prototype global shortcut, status item, target focus, clipboard, and paste behavior on supported macOS versions.
+- [ ] 5.2 Implement macOS adapter and permission-state reporting.
+- [ ] 5.3 Verify app bundle identity, signing/notarization path, startup behavior, and installation UX.
+- [ ] 5.4 Run platform acceptance criteria and document permission/target-app limits before declaring support.
+
+## Phase 6 — Linux
+
+- [ ] 6.1 Define initial Linux scope (X11 first or another explicit target) and required runtime libraries.
+- [ ] 6.2 Prototype global hotkeys, tray, clipboard, focus, and paste on representative desktops.
+- [ ] 6.3 Implement and verify X11 adapter if feasibility passes.
+- [ ] 6.4 Separately investigate Wayland portals/compositor policy for shortcuts, focus, and input simulation.
+- [ ] 6.5 Only declare Wayland support for tested combinations with documented capability limits.
+
+## Definition of done
+
+- Relevant tests pass and behavior has been exercised on the target OS.
+- Errors, unsupported capabilities, and permission states are visible and recoverable.
+- No slot or clipboard content is logged or collected automatically.
+- Documentation and measured performance match actual shipped behavior.

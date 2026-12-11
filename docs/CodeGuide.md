@@ -1,0 +1,109 @@
+# PasteSlot Code Guide
+
+This guide describes how to implement PasteSlot consistently. Product behavior and acceptance criteria live in [`SPEC.md`](SPEC.md); component boundaries and platform decisions live in [`ARCHITECTURE.md`](ARCHITECTURE.md); work is tracked in [`TASKS.md`](TASKS.md). If this guide conflicts with those documents, follow the spec and architecture and update the documents when a decision changes.
+
+## Product and architecture at a glance
+
+PasteSlot is a local-first Go desktop utility for permanent text slots. It uses GOUI for one shared popup and settings interface, versioned JSON for local persistence, and small native adapters for operating-system integration. Windows is the first target; macOS and Linux support must be validated separately.
+
+```text
+GOUI views  <── typed actions/state ──>  app coordinator  <──> JSON persistence
+                                             ▲
+                                             │ platform events / requests
+                                       OS adapter(s)
+                         global shortcuts · tray · clipboard · focus · paste
+```
+
+- The coordinator owns workflows and application state.
+- UI code renders state and sends user actions. It does not call native APIs or write configuration files directly.
+- Persistence owns config loading, validation, migration, and safe writes.
+- Platform adapters own OS-specific behavior and report failures/capabilities explicitly.
+- Shared product logic must not assume an OS feature exists just because a GUI toolkit exposes a similarly named in-window feature.
+
+## Project layout
+
+Use the architecture document as the intended layout; adapt it to the actual repository without creating empty or speculative packages.
+
+```text
+cmd/pasteslot/                 # executable entry point and startup wiring
+internal/app/                  # coordinator, lifecycle, actions, state
+internal/config/               # config schema, defaults, validation, migrations
+internal/slots/                # slot model and slot operations
+internal/persistence/          # JSON paths, load/save, atomic replacement
+internal/platform/              # shared capability contracts and event types
+internal/platform/windows/      # initial Windows adapter
+internal/platform/darwin/       # macOS adapter when implemented
+internal/platform/linux/        # Linux adapter; keep X11/Wayland distinctions
+internal/ui/                    # GOUI application, shared popup, settings
+docs/                           # product and engineering documentation
+```
+
+Keep packages small and organized around ownership. Do not introduce service/controller/repository layers merely to imitate a web backend. Add an abstraction when it isolates a real boundary or materially improves testing.
+
+## Go standards
+
+- Use the Go version declared by the project and standard formatting (`gofmt`).
+- Prefer clear, idiomatic Go and small functions with explicit inputs, outputs, and errors.
+- Return errors with useful operation context; preserve the underlying error with `%w` where appropriate.
+- Avoid panic for recoverable runtime, configuration, clipboard, shortcut, and filesystem failures.
+- Use context cancellation for operations with a meaningful lifetime or timeout. Do not block the GOUI event thread on native calls or unbounded waits.
+- Keep shared code portable. Put OS-specific calls and build constraints in the relevant platform package.
+- Avoid `unsafe` unless required by a native binding; isolate it, document ownership/lifetime assumptions, and check all native return values.
+- Prefer the standard library for JSON, filesystem, synchronization, and testing. Add dependencies only for demonstrated needs; review maintenance, license, build, and runtime impact.
+- Do not add global mutable state where lifecycle-owned state or explicit dependencies are practical.
+
+## GOUI usage
+
+- Pin GOUI to a reviewed version in module metadata; do not depend on floating `latest` in reproducible builds.
+- Check the official repository/docs and examples for the pinned version before using an API. GOUI's public API evolves while it is `v0.x`.
+- Use documented declarative `ui` or widget APIs for shared UI. Keep paste and save modes in one popup component with mode-specific labels/actions.
+- Verify window lifecycle, popup positioning, focus, event dispatch, and UI-thread rules in a small platform prototype before relying on them.
+- Treat GOUI clipboard support and in-window keyboard shortcuts as UI capabilities. They do not by themselves provide OS-level global hotkeys, a system tray, focus restoration, or injected paste.
+- Do not claim native integration is supported until the adapter has been exercised on the target OS.
+
+## Platform integration
+
+- Keep global shortcut registration, tray lifecycle, foreground-target handling, clipboard operations, simulated copy/paste, and startup behavior behind narrow adapter contracts.
+- Model unsupported capabilities, permission requirements, registration conflicts, and partial failures explicitly. Do not silently substitute a no-op implementation.
+- Capture the target application before showing the popup when the platform supports it. Keep target tokens opaque to shared code.
+- Treat selection capture as an explicit copy request. Validate freshness; never present stale clipboard contents as newly selected text.
+- Coordinate clipboard writes, target focus, paste simulation, and any restoration in the adapter. Clipboard ownership and delayed reads vary by OS, so promise only verified behavior.
+- Use event-driven input. Do not poll for global shortcuts or clipboard changes.
+- macOS permissions and signing, Linux X11 behavior, and Linux Wayland restrictions require distinct validation. Build success alone is not platform acceptance.
+
+## Configuration and slot data
+
+- Store settings and slots in the versioned local JSON format described by the spec.
+- Keep slot IDs stable and independent of display order. Preserve multiline Unicode text exactly.
+- Validate schema version, IDs, quick-key uniqueness, shortcut conflicts, and required values before activating config.
+- Migrate only known older versions. Reject unknown future versions without overwriting the user's file.
+- Write through a temporary file in the same directory and replace atomically where supported. Surface failures and preserve a recovery path for invalid input.
+- Serialize writes so concurrent edits cannot lose newer state. The MVP reloads external file edits on next launch; do not add live watching without conflict and atomic-write handling.
+- Configuration is plain text and is not encrypted in the MVP. Do not log slot contents or clipboard text.
+
+## UI and workflow behavior
+
+- Keep workflow rules in the coordinator, not in view callbacks or platform code.
+- Support mouse selection and keyboard operation: configured quick key, arrows, Enter, and Escape.
+- Escape/cancel must not alter a slot or paste text.
+- Empty slots must not trigger a paste; explain the state clearly.
+- Prevent duplicate concurrent paste/save operations and make loading/failure states visible.
+- Keep keyboard focus visible and labels understandable. Ensure every primary action is reachable without a mouse.
+
+## Testing and verification
+
+- Add focused Go tests for changed core behavior: config validation/migrations, safe persistence, slot operations, and coordinator state transitions.
+- Use temporary directories for filesystem tests. Do not use real clipboard, tray, or desktop state in unit tests.
+- Keep platform-specific behavior behind adapter boundaries so core logic can be tested with small fakes.
+- Native integration requires manual checks on the target OS and, where relevant, representative target applications. Record exact environment, steps, and observed limitations.
+- Measure resource use and latency instead of estimating them as facts. State the build, OS, measurement method, and whether helper processes are included.
+- Do not claim a test, build, or platform check passed unless it was actually run.
+
+## Privacy, reliability, and scope
+
+- No automatic clipboard history, clipboard polling, network activity, telemetry, account, server, or backend.
+- Capture text only after explicit user action. Keep transient captured text only as long as needed.
+- Never include slot or clipboard contents in logs, crash messages, or diagnostic output.
+- Preserve valid in-memory configuration when a file edit is invalid; report the problem and leave the input available for recovery.
+- Keep changes aligned with the MVP. Defer search, groups, variables, encryption, profiles, and import/export unless the user or updated spec requests them.
+- Update `SPEC.md`, `ARCHITECTURE.md`, and `TASKS.md` when implementation evidence changes product behavior, platform support, or a project decision.
