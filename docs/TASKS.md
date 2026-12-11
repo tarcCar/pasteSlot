@@ -4,7 +4,7 @@ Tasks are ordered by dependency. Each implementation task should include focused
 
 ## Phase 0 — Verify GOUI and Windows feasibility
 
-- [ ] 0.1 Pin a GOUI release and record the repository URL, version, Go version requirement, runtime libraries, and relevant API docs in the project notes.
+- [x] 0.1 Pin a GOUI release and record the repository URL, version, Go version requirement, runtime libraries, and relevant API docs in the project notes.
 - [ ] 0.2 Build a minimal GOUI window and shared list-based popup on Windows; verify popup show/hide, keyboard focus, key events, click handling, and thread rules.
 - [ ] 0.3 Prototype Windows global shortcut registration and conflict reporting behind a small adapter; verify unregister on shutdown and configurable bindings.
 - [ ] 0.4 Prototype tray icon/menu independently of GOUI; verify one icon per process and clean shutdown.
