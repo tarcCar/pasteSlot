@@ -141,15 +141,22 @@ type registration struct {
 	binding Binding
 }
 
-// registry keeps a working binding active until its replacement is reserved.
+// registry maps active IDs to actions and separately tracks every native ID it
+// owns, including an inactive replacement whose rollback failed.
 type registry struct {
 	native   registrar
 	byAction map[Action]registration
+	owned    map[int]registration
 	nextID   int
 }
 
 func newRegistry(native registrar) *registry {
-	return &registry{native: native, byAction: make(map[Action]registration), nextID: 100}
+	return &registry{
+		native:   native,
+		byAction: make(map[Action]registration),
+		owned:    make(map[int]registration),
+		nextID:   100,
+	}
 }
 
 func (r *registry) rebind(action Action, binding Binding) error {
@@ -174,16 +181,24 @@ func (r *registry) rebind(action Action, binding Binding) error {
 	if err := r.native.RegisterHotKey(newID, binding); err != nil {
 		return fmt.Errorf("register %s shortcut: %w", action, err)
 	}
+	replacement := registration{id: newID, binding: binding}
+	r.owned[newID] = replacement
+
 	if current, ok := r.byAction[action]; ok {
 		if err := r.native.UnregisterHotKey(current.id); err != nil {
 			rollbackErr := r.native.UnregisterHotKey(newID)
-			if rollbackErr != nil {
-				return fmt.Errorf("unregister old %s shortcut: %w (also could not roll back replacement: %v)", action, err, rollbackErr)
+			if rollbackErr == nil {
+				delete(r.owned, newID)
+				return fmt.Errorf("unregister old %s shortcut: %w", action, err)
 			}
-			return fmt.Errorf("unregister old %s shortcut: %w", action, err)
+			return errors.Join(
+				fmt.Errorf("unregister old %s shortcut: %w", action, err),
+				fmt.Errorf("roll back replacement shortcut: %w", rollbackErr),
+			)
 		}
+		delete(r.owned, current.id)
 	}
-	r.byAction[action] = registration{id: newID, binding: binding}
+	r.byAction[action] = replacement
 	return nil
 }
 
@@ -193,14 +208,7 @@ func (r *registry) nextIDAvailable() (int, error) {
 		if r.nextID > 0xBFFF {
 			r.nextID = 1
 		}
-		used := false
-		for _, current := range r.byAction {
-			if current.id == r.nextID {
-				used = true
-				break
-			}
-		}
-		if !used {
+		if _, used := r.owned[r.nextID]; !used {
 			return r.nextID, nil
 		}
 	}
@@ -218,12 +226,25 @@ func (r *registry) actionForID(id int) (Action, bool) {
 
 func (r *registry) close() error {
 	var failures []error
-	for action, current := range r.byAction {
-		if err := r.native.UnregisterHotKey(current.id); err != nil {
-			failures = append(failures, fmt.Errorf("unregister %s shortcut: %w", action, err))
+	for id := range r.owned {
+		action := currentAction(r.byAction, id)
+		if err := r.native.UnregisterHotKey(id); err != nil {
+			failures = append(failures, fmt.Errorf("unregister %s shortcut ID %d: %w", action, id, err))
 			continue
 		}
-		delete(r.byAction, action)
+		delete(r.owned, id)
+		if active, ok := r.byAction[action]; ok && active.id == id {
+			delete(r.byAction, action)
+		}
 	}
 	return errors.Join(failures...)
+}
+
+func currentAction(byAction map[Action]registration, id int) Action {
+	for action, current := range byAction {
+		if current.id == id {
+			return action
+		}
+	}
+	return "inactive"
 }

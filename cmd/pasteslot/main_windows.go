@@ -3,13 +3,20 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"strings"
 
+	"github.com/golang-gui/goui/gui"
 	"github.com/golang-gui/goui/ui"
 	platform "pasteslot/internal/platform/windows"
+)
+
+const (
+	pasteMenuWidgetID = "paste-menu-button"
+	saveMenuWidgetID  = "save-menu-button"
 )
 
 type sampleSlot struct {
@@ -73,11 +80,11 @@ func run() error {
 			for event := range hotkeys.Events() {
 				event := event
 				app.Post(func() {
-					mode := "Paste"
-					if event.Action == platform.Save {
-						mode = "Save"
+					if err := openSampleMenu(app, event.Action); err != nil {
+						lastAction.Set(fmt.Sprintf("%s shortcut could not open its menu: %v", actionLabel(event.Action), err))
+						return
 					}
-					lastAction.Set(mode + " global shortcut received. Use the matching sample menu to inspect its slot action.")
+					lastAction.Set(actionLabel(event.Action) + " global shortcut opened its menu.")
 				})
 			}
 		}()
@@ -90,12 +97,52 @@ func run() error {
 				ui.Label("Global shortcuts are configurable at launch with -paste-hotkey and -save-hotkey."),
 				ui.Label("Events arrive through the Windows message queue; Escape closes the sample menu."),
 				ui.HBox(
-					ui.MenuButton("Open paste popup").Menu(slotMenu("Paste", &lastAction)...),
-					ui.MenuButton("Open save popup").Menu(slotMenu("Save", &lastAction)...),
+					ui.MenuButton("Open paste popup").ID(pasteMenuWidgetID).Menu(slotMenu("Paste", &lastAction)...),
+					ui.MenuButton("Open save popup").ID(saveMenuWidgetID).Menu(slotMenu("Save", &lastAction)...),
 				).Spacing(12),
 				ui.Label("").BindText(&lastAction),
 			).Padding(20).Spacing(16))
 	})
+}
+
+func actionLabel(action platform.Action) string {
+	if action == platform.Save {
+		return "Save"
+	}
+	return "Paste"
+}
+
+func openSampleMenu(app ui.App, action platform.Action) error {
+	return routeHotkeyToMenu(action, func(widgetID string) error {
+		widget := app.FindWidget("main", widgetID)
+		if widget == nil {
+			return fmt.Errorf("menu widget %q is not mounted", widgetID)
+		}
+		button, ok := widget.(*gui.MenuButton)
+		if !ok {
+			return fmt.Errorf("widget %q has unexpected type %T", widgetID, widget)
+		}
+		if err := button.Open(); err != nil {
+			return fmt.Errorf("open menu widget %q: %w", widgetID, err)
+		}
+		return nil
+	})
+}
+
+func routeHotkeyToMenu(action platform.Action, open func(widgetID string) error) error {
+	var widgetID string
+	switch action {
+	case platform.Paste:
+		widgetID = pasteMenuWidgetID
+	case platform.Save:
+		widgetID = saveMenuWidgetID
+	default:
+		return fmt.Errorf("unknown shortcut action %q", action)
+	}
+	if open == nil {
+		return errors.New("menu opener is unavailable")
+	}
+	return open(widgetID)
 }
 
 func slotMenu(mode string, lastAction *ui.State[string]) []*ui.MenuItemView {

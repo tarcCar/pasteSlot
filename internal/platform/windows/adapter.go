@@ -36,12 +36,16 @@ type Event struct {
 
 // Adapter owns global hotkey registrations on a dedicated Windows message thread.
 type Adapter struct {
-	threadID uint32
+	queue    messageQueue
+	native   registrar
 	requests sync.Map
 	nextReq  atomic.Uint64
 	events   chan Event
 	done     chan struct{}
 	ready    chan error
+
+	closeOnce sync.Once
+	closeErr  error
 }
 
 type request struct {
@@ -62,10 +66,24 @@ type message struct {
 	private uint32
 }
 
+// messageQueue isolates message delivery so the lifecycle can be tested without
+// reserving operating-system shortcuts. The production queue remains thread-owned.
+type messageQueue interface {
+	prepare() error
+	receive() (message, bool, error)
+	post(message) error
+}
+
 // Start creates the native message queue that owns registrations. It does not
 // poll: GetMessageW blocks until Windows delivers a hotkey or a posted command.
 func Start() (*Adapter, error) {
+	return startAdapter(&win32MessageQueue{}, win32Registrar{})
+}
+
+func startAdapter(queue messageQueue, native registrar) (*Adapter, error) {
 	a := &Adapter{
+		queue:  queue,
+		native: native,
 		events: make(chan Event, 16),
 		done:   make(chan struct{}),
 		ready:  make(chan error, 1),
@@ -86,39 +104,50 @@ func (a *Adapter) Rebind(action Action, binding Binding) error {
 	return a.post(request{action: action, binding: binding})
 }
 
-// Close unregisters active shortcuts on their owning Windows thread.
+// Close unregisters active shortcuts on their owning Windows thread. Calls are
+// safe to repeat; concurrent calls wait for the first close operation to finish.
 func (a *Adapter) Close() error {
 	select {
 	case <-a.done:
 		return nil
 	default:
 	}
-	return a.post(request{close: true})
+	a.closeOnce.Do(func() {
+		result, err := a.enqueue(request{close: true})
+		if err != nil {
+			select {
+			case <-a.done:
+				return
+			default:
+			}
+			a.closeErr = err
+			return
+		}
+		select {
+		case a.closeErr = <-result:
+		case <-a.done:
+			select {
+			case a.closeErr = <-result:
+			default:
+				a.closeErr = errors.New("shortcut adapter stopped before completing close")
+			}
+		}
+		<-a.done
+	})
+	return a.closeErr
 }
 
 func (a *Adapter) post(command request) error {
-	select {
-	case <-a.done:
-		return errors.New("Windows shortcut adapter has stopped")
-	default:
-	}
-	id := a.nextReq.Add(1)
-	command.result = make(chan error, 1)
-	a.requests.Store(id, command)
-	r, _, callErr := postThreadMessage.Call(uintptr(a.threadID), wmApp, uintptr(id), 0)
-	if r == 0 {
-		a.requests.Delete(id)
-		if callErr != syscall.Errno(0) {
-			return fmt.Errorf("post shortcut adapter command: %w", callErr)
-		}
-		return errors.New("post shortcut adapter command failed")
+	result, err := a.enqueue(command)
+	if err != nil {
+		return err
 	}
 	select {
-	case err := <-command.result:
+	case err := <-result:
 		return err
 	case <-a.done:
 		select {
-		case err := <-command.result:
+		case err := <-result:
 			return err
 		default:
 		}
@@ -126,29 +155,41 @@ func (a *Adapter) post(command request) error {
 	}
 }
 
+func (a *Adapter) enqueue(command request) (<-chan error, error) {
+	select {
+	case <-a.done:
+		return nil, errors.New("Windows shortcut adapter has stopped")
+	default:
+	}
+	id := a.nextReq.Add(1)
+	command.result = make(chan error, 1)
+	a.requests.Store(id, command)
+	if err := a.queue.post(message{message: wmApp, wParam: uintptr(id)}); err != nil {
+		a.requests.Delete(id)
+		return nil, fmt.Errorf("post shortcut adapter command: %w", err)
+	}
+	return command.result, nil
+}
+
 func (a *Adapter) messageThread() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	defer close(a.done)
-	defer close(a.events)
+	defer a.finish()
 
-	a.threadID = winapi.GetCurrentThreadId()
-	var msg message
-	peekMessageProc.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, pmRemove)
+	if err := a.queue.prepare(); err != nil {
+		a.ready <- fmt.Errorf("prepare Windows message queue: %w", err)
+		return
+	}
 	a.ready <- nil
 
-	registry := newRegistry(win32Registrar{})
+	registry := newRegistry(a.native)
 	for {
-		result, _, callErr := getMessageProc.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
-		signedResult := int32(uint32(result))
-		if signedResult == -1 {
-			if callErr == syscall.Errno(0) {
-				callErr = winapi.GetLastError()
-			}
-			a.failPending(fmt.Errorf("read Windows message queue: %w", callErr))
+		msg, received, err := a.queue.receive()
+		if err != nil {
+			a.failPending(fmt.Errorf("read Windows message queue: %w", err))
 			return
 		}
-		if signedResult == 0 {
+		if !received {
 			return
 		}
 		switch msg.message {
@@ -164,6 +205,20 @@ func (a *Adapter) messageThread() {
 			if a.handleRequest(registry, uint64(msg.wParam)) {
 				return
 			}
+		}
+	}
+}
+
+func (a *Adapter) finish() {
+	a.failPending(errors.New("Windows shortcut adapter stopped before completing the command"))
+	for {
+		select {
+		case <-a.events:
+			// Discard queued notifications when the adapter is stopping.
+		default:
+			close(a.events)
+			close(a.done)
+			return
 		}
 	}
 }
@@ -192,6 +247,48 @@ func (a *Adapter) failPending(err error) {
 		}
 		return true
 	})
+}
+
+type win32MessageQueue struct {
+	threadID uint32
+}
+
+func (q *win32MessageQueue) prepare() error {
+	q.threadID = winapi.GetCurrentThreadId()
+	var msg message
+	peekMessageProc.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, pmRemove)
+	return nil
+}
+
+func (*win32MessageQueue) receive() (message, bool, error) {
+	var msg message
+	result, _, callErr := getMessageProc.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
+	signedResult := int32(uint32(result))
+	if signedResult == -1 {
+		if callErr == syscall.Errno(0) {
+			callErr = winapi.GetLastError()
+		}
+		return message{}, false, callErr
+	}
+	if signedResult == 0 {
+		return msg, false, nil
+	}
+	return msg, true, nil
+}
+
+func (q *win32MessageQueue) post(msg message) error {
+	r, _, callErr := postThreadMessage.Call(uintptr(q.threadID), uintptr(msg.message), msg.wParam, msg.lParam)
+	if r != 0 {
+		return nil
+	}
+	if callErr != syscall.Errno(0) {
+		return callErr
+	}
+	lastErr := winapi.GetLastError()
+	if lastErr != syscall.Errno(0) {
+		return lastErr
+	}
+	return errors.New("PostThreadMessageW failed")
 }
 
 type win32Registrar struct{}

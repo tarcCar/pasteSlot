@@ -6,6 +6,7 @@ import (
 	"errors"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestParseBinding(t *testing.T) {
@@ -30,7 +31,7 @@ func TestParseBindingRejectsInvalidChords(t *testing.T) {
 }
 
 func TestRegistryKeepsOldBindingOnFailedReplacement(t *testing.T) {
-	native := &fakeRegistrar{active: make(map[int]Binding), fail: make(map[Binding]error), failUnregister: make(map[int]error)}
+	native := newFakeRegistrar()
 	registry := newRegistry(native)
 	old := Binding{Modifiers: modControl, Key: 'V'}
 	newBinding := Binding{Modifiers: modAlt, Key: 'F'}
@@ -49,8 +50,58 @@ func TestRegistryKeepsOldBindingOnFailedReplacement(t *testing.T) {
 	}
 }
 
+func TestRegistryRetainsReplacementWhenRollbackFails(t *testing.T) {
+	native := newFakeRegistrar()
+	registry := newRegistry(native)
+	old := Binding{Modifiers: modControl, Key: 'V'}
+	replacement := Binding{Modifiers: modAlt, Key: 'F'}
+	if err := registry.rebind(Paste, old); err != nil {
+		t.Fatal(err)
+	}
+	oldID := registry.byAction[Paste].id
+	oldUnregisterErr := errors.New("old unregister failed")
+	replacementUnregisterErr := errors.New("replacement rollback failed")
+	native.failUnregister[oldID] = oldUnregisterErr
+	var replacementID int
+	native.onRegister = func(id int, binding Binding) {
+		if binding == replacement {
+			replacementID = id
+			native.failUnregister[id] = replacementUnregisterErr
+		}
+	}
+
+	err := registry.rebind(Paste, replacement)
+	if err == nil || !errors.Is(err, oldUnregisterErr) || !errors.Is(err, replacementUnregisterErr) {
+		t.Fatalf("rebind error = %v, want both unregister errors", err)
+	}
+	if _, ok := registry.owned[replacementID]; !ok {
+		t.Fatalf("replacement ID %d is not tracked after registration succeeded", replacementID)
+	}
+	if _, ok := registry.actionForID(replacementID); ok {
+		t.Fatal("failed rollback replacement became an active action")
+	}
+	if action, ok := registry.actionForID(oldID); !ok || action != Paste {
+		t.Fatalf("active old mapping = %q, %v; want paste", action, ok)
+	}
+	if len(registry.owned) != 2 || len(native.active) != 2 {
+		t.Fatalf("dual unregister failure lost ownership: owned=%v active=%v", registry.owned, native.active)
+	}
+
+	delete(native.failUnregister, oldID)
+	delete(native.failUnregister, replacementID)
+	if err := registry.close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(registry.owned) != 0 || len(registry.byAction) != 0 || len(native.active) != 0 {
+		t.Fatalf("close left registrations: owned=%v active=%v actions=%v", registry.owned, native.active, registry.byAction)
+	}
+	if native.unregisterCalls[oldID] != 2 || native.unregisterCalls[replacementID] != 2 {
+		t.Fatalf("close did not retry both IDs: unregister calls=%v", native.unregisterCalls)
+	}
+}
+
 func TestRegistryRejectsDuplicateActionChords(t *testing.T) {
-	native := &fakeRegistrar{active: make(map[int]Binding), fail: make(map[Binding]error), failUnregister: make(map[int]error)}
+	native := newFakeRegistrar()
 	registry := newRegistry(native)
 	binding := Binding{Modifiers: modControl, Key: 'V'}
 	if err := registry.rebind(Paste, binding); err != nil {
@@ -65,7 +116,7 @@ func TestRegistryRejectsDuplicateActionChords(t *testing.T) {
 }
 
 func TestRegistryCloseUnregistersEveryActiveBinding(t *testing.T) {
-	native := &fakeRegistrar{active: make(map[int]Binding), fail: make(map[Binding]error), failUnregister: make(map[int]error)}
+	native := newFakeRegistrar()
 	registry := newRegistry(native)
 	if err := registry.rebind(Paste, Binding{Modifiers: modControl, Key: 'V'}); err != nil {
 		t.Fatal(err)
@@ -76,15 +127,204 @@ func TestRegistryCloseUnregistersEveryActiveBinding(t *testing.T) {
 	if err := registry.close(); err != nil {
 		t.Fatal(err)
 	}
-	if len(native.active) != 0 || len(registry.byAction) != 0 {
-		t.Fatalf("registrations remain after close: native=%v registry=%v", native.active, registry.byAction)
+	if len(native.active) != 0 || len(registry.byAction) != 0 || len(registry.owned) != 0 {
+		t.Fatalf("registrations remain after close: native=%v owned=%v registry=%v", native.active, registry.owned, registry.byAction)
+	}
+}
+
+func TestAdapterCloseClosesEventsAndIsIdempotent(t *testing.T) {
+	adapter, queue, native := newTestAdapter(t)
+	binding := Binding{Modifiers: modControl, Key: 'V'}
+	if err := adapter.Rebind(Paste, binding); err != nil {
+		t.Fatal(err)
+	}
+	var id int
+	for registeredID := range native.active {
+		id = registeredID
+	}
+	queue.emitHotkey(id)
+	select {
+	case event := <-adapter.Events():
+		if event.Action != Paste {
+			t.Fatalf("event action = %q, want paste", event.Action)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("adapter did not deliver queued hotkey event")
+	}
+	queue.emitHotkey(id)
+	deadline := time.Now().Add(time.Second)
+	for len(adapter.events) == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if len(adapter.events) != 1 {
+		t.Fatalf("queued event count before Close = %d, want 1", len(adapter.events))
+	}
+
+	if err := adapter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(native.active) != 0 {
+		t.Fatalf("native registrations remain after close: %v", native.active)
+	}
+	if err := adapter.Close(); err != nil {
+		t.Fatalf("second Close() error = %v, want nil", err)
+	}
+	select {
+	case _, ok := <-adapter.Events():
+		if ok {
+			t.Fatal("event channel remained open after Close")
+		}
+	default:
+		t.Fatal("event channel was not closed before Close returned")
+	}
+
+	queue.emitHotkey(id)
+	select {
+	case _, ok := <-adapter.Events():
+		if ok {
+			t.Fatal("adapter delivered an event after Close")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("closed event channel did not return promptly")
+	}
+}
+
+func TestAdapterCloseReturnsCleanupError(t *testing.T) {
+	adapter, _, native := newTestAdapter(t)
+	if err := adapter.Rebind(Paste, Binding{Modifiers: modControl, Key: 'V'}); err != nil {
+		t.Fatal(err)
+	}
+	var id int
+	for registeredID := range native.active {
+		id = registeredID
+	}
+	wantErr := errors.New("unregister failed")
+	native.failUnregister[id] = wantErr
+	if err := adapter.Close(); !errors.Is(err, wantErr) {
+		t.Fatalf("Close() error = %v, want wrapped %v", err, wantErr)
+	}
+	select {
+	case <-adapter.done:
+	default:
+		t.Fatal("adapter did not stop after cleanup error")
+	}
+}
+
+func TestAdapterCloseFailsPendingRequestWhenLoopExits(t *testing.T) {
+	adapter, queue, native := newTestAdapter(t)
+	if err := adapter.Rebind(Paste, Binding{Modifiers: modControl, Key: 'V'}); err != nil {
+		t.Fatal(err)
+	}
+	native.unregisterEntered = make(chan struct{})
+	native.releaseUnregister = make(chan struct{})
+
+	closeResult := make(chan error, 1)
+	go func() { closeResult <- adapter.Close() }()
+	select {
+	case <-native.unregisterEntered:
+	case <-time.After(time.Second):
+		t.Fatal("close did not reach unregister")
+	}
+	// Drain earlier posts so the next observation must belong to Rebind.
+drainPosts:
+	for {
+		select {
+		case <-queue.posts:
+		default:
+			break drainPosts
+		}
+	}
+
+	rebindResult := make(chan error, 1)
+	go func() { rebindResult <- adapter.Rebind(Save, Binding{Modifiers: modControl, Key: 'C'}) }()
+	select {
+	case <-queue.posts:
+	case <-time.After(time.Second):
+		t.Fatal("pending Rebind command was not posted")
+	}
+	close(native.releaseUnregister)
+
+	select {
+	case err := <-closeResult:
+		if err != nil {
+			t.Fatalf("Close() error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Close blocked after the loop exited")
+	}
+	select {
+	case err := <-rebindResult:
+		if err == nil {
+			t.Fatal("pending Rebind unexpectedly succeeded after the loop exited")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pending Rebind blocked after the loop exited")
+	}
+}
+
+func newTestAdapter(t *testing.T) (*Adapter, *fakeMessageQueue, *fakeRegistrar) {
+	t.Helper()
+	queue := &fakeMessageQueue{
+		messages: make(chan queuedMessage, 16),
+		posts:    make(chan message, 16),
+	}
+	native := newFakeRegistrar()
+	adapter, err := startAdapter(queue, native)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+	return adapter, queue, native
+}
+
+type queuedMessage struct {
+	message message
+	ok      bool
+	err     error
+}
+
+type fakeMessageQueue struct {
+	messages chan queuedMessage
+	posts    chan message
+}
+
+func (q *fakeMessageQueue) prepare() error { return nil }
+
+func (q *fakeMessageQueue) receive() (message, bool, error) {
+	item := <-q.messages
+	return item.message, item.ok, item.err
+}
+
+func (q *fakeMessageQueue) post(msg message) error {
+	q.messages <- queuedMessage{message: msg, ok: true}
+	q.posts <- msg
+	return nil
+}
+
+func (q *fakeMessageQueue) emitHotkey(id int) {
+	q.messages <- queuedMessage{
+		message: message{message: wmHotkey, wParam: uintptr(id)},
+		ok:      true,
 	}
 }
 
 type fakeRegistrar struct {
-	active         map[int]Binding
-	fail           map[Binding]error
-	failUnregister map[int]error
+	active            map[int]Binding
+	fail              map[Binding]error
+	failUnregister    map[int]error
+	unregisterCalls   map[int]int
+	unregisterEntered chan struct{}
+	releaseUnregister chan struct{}
+	onRegister        func(id int, binding Binding)
+}
+
+func newFakeRegistrar() *fakeRegistrar {
+	return &fakeRegistrar{
+		active:          make(map[int]Binding),
+		fail:            make(map[Binding]error),
+		failUnregister:  make(map[int]error),
+		unregisterCalls: make(map[int]int),
+	}
 }
 
 func (f *fakeRegistrar) RegisterHotKey(id int, binding Binding) error {
@@ -97,10 +337,19 @@ func (f *fakeRegistrar) RegisterHotKey(id int, binding Binding) error {
 		}
 	}
 	f.active[id] = binding
+	if f.onRegister != nil {
+		f.onRegister(id, binding)
+	}
 	return nil
 }
 
 func (f *fakeRegistrar) UnregisterHotKey(id int) error {
+	f.unregisterCalls[id]++
+	if f.unregisterEntered != nil {
+		close(f.unregisterEntered)
+		f.unregisterEntered = nil
+		<-f.releaseUnregister
+	}
 	if err := f.failUnregister[id]; err != nil {
 		return err
 	}
