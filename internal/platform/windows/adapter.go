@@ -44,8 +44,7 @@ type Adapter struct {
 	done     chan struct{}
 	ready    chan error
 
-	closeOnce sync.Once
-	closeErr  error
+	closeMu sync.Mutex
 }
 
 type request struct {
@@ -107,34 +106,40 @@ func (a *Adapter) Rebind(action Action, binding Binding) error {
 // Close unregisters active shortcuts on their owning Windows thread. Calls are
 // safe to repeat; concurrent calls wait for the first close operation to finish.
 func (a *Adapter) Close() error {
+	// Serialize the entire close attempt so concurrent callers cannot enqueue
+	// duplicate shutdown commands. A failed enqueue leaves the adapter running
+	// and releases the mutex, allowing a later call to retry.
+	a.closeMu.Lock()
+	defer a.closeMu.Unlock()
+
 	select {
 	case <-a.done:
 		return nil
 	default:
 	}
-	a.closeOnce.Do(func() {
-		result, err := a.enqueue(request{close: true})
-		if err != nil {
-			select {
-			case <-a.done:
-				return
-			default:
-			}
-			a.closeErr = err
-			return
-		}
+
+	result, err := a.enqueue(request{close: true})
+	if err != nil {
 		select {
-		case a.closeErr = <-result:
 		case <-a.done:
-			select {
-			case a.closeErr = <-result:
-			default:
-				a.closeErr = errors.New("shortcut adapter stopped before completing close")
-			}
+			return nil
+		default:
+			return err
 		}
-		<-a.done
-	})
-	return a.closeErr
+	}
+
+	var closeErr error
+	select {
+	case closeErr = <-result:
+	case <-a.done:
+		select {
+		case closeErr = <-result:
+		default:
+			closeErr = errors.New("shortcut adapter stopped before completing close")
+		}
+	}
+	<-a.done
+	return closeErr
 }
 
 func (a *Adapter) post(command request) error {

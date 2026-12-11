@@ -4,6 +4,7 @@ package windows
 
 import (
 	"errors"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -189,6 +190,93 @@ func TestAdapterCloseClosesEventsAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestAdapterCloseRetriesAfterPostFailure(t *testing.T) {
+	adapter, queue, native := newTestAdapter(t)
+	if err := adapter.Rebind(Paste, Binding{Modifiers: modControl, Key: 'V'}); err != nil {
+		t.Fatal(err)
+	}
+
+	postErr := errors.New("temporary close post failure")
+	queue.failNextClosePost(postErr)
+	if err := adapter.Close(); !errors.Is(err, postErr) {
+		t.Fatalf("first Close() error = %v, want %v", err, postErr)
+	}
+	select {
+	case <-adapter.done:
+		t.Fatal("adapter stopped after the close post failed")
+	default:
+	}
+
+	if err := adapter.Rebind(Save, Binding{Modifiers: modControl, Key: 'C'}); err != nil {
+		t.Fatalf("Rebind after failed Close() = %v, want success", err)
+	}
+	if len(native.active) != 2 {
+		t.Fatalf("active registrations after failed Close() = %d, want 2", len(native.active))
+	}
+
+	if err := adapter.Close(); err != nil {
+		t.Fatalf("retry Close() error = %v", err)
+	}
+	if len(native.active) != 0 {
+		t.Fatalf("native registrations remain after retry: %v", native.active)
+	}
+	if attempts, accepted := queue.closePostCounts(); attempts != 2 || accepted != 1 {
+		t.Fatalf("close post attempts/accepted = %d/%d, want 2/1", attempts, accepted)
+	}
+}
+
+func TestAdapterConcurrentCloseSerializesRetry(t *testing.T) {
+	adapter, queue, native := newTestAdapter(t)
+	if err := adapter.Rebind(Paste, Binding{Modifiers: modControl, Key: 'V'}); err != nil {
+		t.Fatal(err)
+	}
+
+	postErr := errors.New("temporary close post failure")
+	queue.failNextClosePost(postErr)
+
+	const callers = 8
+	start := make(chan struct{})
+	results := make(chan error, callers)
+	for range callers {
+		go func() {
+			<-start
+			results <- adapter.Close()
+		}()
+	}
+	close(start)
+
+	failedPosts := 0
+	for range callers {
+		select {
+		case err := <-results:
+			if errors.Is(err, postErr) {
+				failedPosts++
+			} else if err != nil {
+				t.Fatalf("Close() error = %v, want nil or injected post error", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("concurrent Close() caller blocked")
+		}
+	}
+	if failedPosts != 1 {
+		t.Fatalf("callers receiving the injected post error = %d, want 1", failedPosts)
+	}
+	if len(native.active) != 0 {
+		t.Fatalf("native registrations remain after concurrent close: %v", native.active)
+	}
+	if attempts, accepted := queue.closePostCounts(); attempts != 2 || accepted != 1 {
+		t.Fatalf("close post attempts/accepted = %d/%d, want 2/1", attempts, accepted)
+	}
+	select {
+	case _, ok := <-adapter.Events():
+		if ok {
+			t.Fatal("event channel remained open after concurrent Close")
+		}
+	default:
+		t.Fatal("event channel was not closed before Close callers returned")
+	}
+}
+
 func TestAdapterCloseReturnsCleanupError(t *testing.T) {
 	adapter, _, native := newTestAdapter(t)
 	if err := adapter.Rebind(Paste, Binding{Modifiers: modControl, Key: 'V'}); err != nil {
@@ -273,6 +361,7 @@ func newTestAdapter(t *testing.T) (*Adapter, *fakeMessageQueue, *fakeRegistrar) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	queue.adapter = adapter
 	t.Cleanup(func() { _ = adapter.Close() })
 	return adapter, queue, native
 }
@@ -284,8 +373,13 @@ type queuedMessage struct {
 }
 
 type fakeMessageQueue struct {
-	messages chan queuedMessage
-	posts    chan message
+	messages           chan queuedMessage
+	posts              chan message
+	adapter            *Adapter
+	mu                 sync.Mutex
+	failNextClose      error
+	closePostAttempts  int
+	closePostsAccepted int
 }
 
 func (q *fakeMessageQueue) prepare() error { return nil }
@@ -296,9 +390,41 @@ func (q *fakeMessageQueue) receive() (message, bool, error) {
 }
 
 func (q *fakeMessageQueue) post(msg message) error {
+	closeRequest := false
+	if msg.message == wmApp && q.adapter != nil {
+		if value, ok := q.adapter.requests.Load(uint64(msg.wParam)); ok {
+			closeRequest = value.(request).close
+		}
+	}
+
+	q.mu.Lock()
+	if closeRequest {
+		q.closePostAttempts++
+		if q.failNextClose != nil {
+			err := q.failNextClose
+			q.failNextClose = nil
+			q.mu.Unlock()
+			return err
+		}
+		q.closePostsAccepted++
+	}
+	q.mu.Unlock()
+
 	q.messages <- queuedMessage{message: msg, ok: true}
 	q.posts <- msg
 	return nil
+}
+
+func (q *fakeMessageQueue) failNextClosePost(err error) {
+	q.mu.Lock()
+	q.failNextClose = err
+	q.mu.Unlock()
+}
+
+func (q *fakeMessageQueue) closePostCounts() (attempts, accepted int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.closePostAttempts, q.closePostsAccepted
 }
 
 func (q *fakeMessageQueue) emitHotkey(id int) {
@@ -347,7 +473,6 @@ func (f *fakeRegistrar) UnregisterHotKey(id int) error {
 	f.unregisterCalls[id]++
 	if f.unregisterEntered != nil {
 		close(f.unregisterEntered)
-		f.unregisterEntered = nil
 		<-f.releaseUnregister
 	}
 	if err := f.failUnregister[id]; err != nil {
