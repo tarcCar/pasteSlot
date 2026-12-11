@@ -61,6 +61,17 @@ Keep packages small and organized around ownership. Do not introduce service/con
 - Treat GOUI clipboard support and in-window keyboard shortcuts as UI capabilities. They do not by themselves provide OS-level global hotkeys, a system tray, focus restoration, or injected paste.
 - Do not claim native integration is supported until the adapter has been exercised on the target OS.
 
+### Pinned release baseline
+
+PasteSlot pins [GOUI v0.8.2](https://github.com/golang-gui/goui/releases/tag/v0.8.2) from the [official repository](https://github.com/golang-gui/goui). The module requires Go 1.24 or newer. Use the release-specific [module API](https://pkg.go.dev/github.com/golang-gui/goui@v0.8.2), [declarative UI API](https://pkg.go.dev/github.com/golang-gui/goui@v0.8.2/ui), and [widget, event, focus, and popup API](https://pkg.go.dev/github.com/golang-gui/goui@v0.8.2/gui) when checking framework behavior. The [getting-started guide](https://golang-gui.github.io/getting-started/) records build and runtime requirements.
+
+GOUI builds with `CGO_ENABLED=0` and does not require a C/C++ compiler, but still loads native runtime libraries. Its documented v0.8.2 targets are:
+
+- Windows x64: Win32 windows and DirectWrite text; Direct2D, OpenGL, or software drawing.
+- macOS Apple Silicon: AppKit windows and Core Text; OpenGL or software drawing. Signing and notarization are separate distribution steps.
+- Linux x64/X11: Pango/Cairo text and OpenGL or software drawing; requires X11, GL, GLib, Fontconfig, Pango/Cairo, and GTK runtime libraries. Wayland runs through XWayland and needs validation on each target desktop.
+
+The public API is still evolving. These UI and widget references do not establish a system-wide hotkey registrar or system-tray API; validate those separately in the platform adapter.
 ### GOUI v0.8.2 reference baseline
 
 PasteSlot pins [GOUI](https://github.com/golang-gui/goui) v0.8.2 in `go.mod`. The project requires Go 1.24 or newer. GOUI is pre-1.0 and its public API evolves, so use the documentation for the pinned release:
