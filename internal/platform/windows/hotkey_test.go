@@ -278,7 +278,7 @@ func TestAdapterConcurrentCloseSerializesRetry(t *testing.T) {
 }
 
 func TestAdapterCloseReturnsCleanupError(t *testing.T) {
-	adapter, _, native := newTestAdapter(t)
+	adapter, queue, native := newTestAdapter(t)
 	if err := adapter.Rebind(Paste, Binding{Modifiers: modControl, Key: 'V'}); err != nil {
 		t.Fatal(err)
 	}
@@ -288,13 +288,21 @@ func TestAdapterCloseReturnsCleanupError(t *testing.T) {
 	}
 	wantErr := errors.New("unregister failed")
 	native.failUnregister[id] = wantErr
-	if err := adapter.Close(); !errors.Is(err, wantErr) {
-		t.Fatalf("Close() error = %v, want wrapped %v", err, wantErr)
+	firstErr := adapter.Close()
+	if !errors.Is(firstErr, wantErr) {
+		t.Fatalf("first Close() error = %v, want wrapped %v", firstErr, wantErr)
 	}
 	select {
 	case <-adapter.done:
 	default:
 		t.Fatal("adapter did not stop after cleanup error")
+	}
+	secondErr := adapter.Close()
+	if !errors.Is(secondErr, wantErr) {
+		t.Fatalf("second Close() error = %v, want wrapped %v", secondErr, wantErr)
+	}
+	if attempts, accepted := queue.closePostCounts(); attempts != 1 || accepted != 1 {
+		t.Fatalf("close post attempts/accepted = %d/%d, want 1/1", attempts, accepted)
 	}
 }
 

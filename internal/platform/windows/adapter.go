@@ -44,7 +44,8 @@ type Adapter struct {
 	done     chan struct{}
 	ready    chan error
 
-	closeMu sync.Mutex
+	closeMu  sync.Mutex
+	closeErr error
 }
 
 type request struct {
@@ -114,7 +115,7 @@ func (a *Adapter) Close() error {
 
 	select {
 	case <-a.done:
-		return nil
+		return a.closeErr
 	default:
 	}
 
@@ -122,7 +123,7 @@ func (a *Adapter) Close() error {
 	if err != nil {
 		select {
 		case <-a.done:
-			return nil
+			return a.closeErr
 		default:
 			return err
 		}
@@ -139,6 +140,7 @@ func (a *Adapter) Close() error {
 		}
 	}
 	<-a.done
+	a.closeErr = closeErr
 	return closeErr
 }
 
