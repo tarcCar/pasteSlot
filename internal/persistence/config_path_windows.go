@@ -40,8 +40,8 @@ func configPathUnder(root string) (string, error) {
 	return filepath.Join(root, configDirectoryName, configFileName), nil
 }
 
-// DefaultsIfMissing returns fresh defaults when path is absent. Existing files
-// are left untouched for the versioned loader in a later persistence task.
+// DefaultsIfMissing reports whether a path is absent and returns fresh
+// defaults in that case. Startup uses LoadConfig to parse existing files.
 func DefaultsIfMissing(path string) (config.Config, bool, error) {
 	if strings.TrimSpace(path) == "" {
 		return config.Config{}, false, errors.New("check PasteSlot configuration: path is empty")
