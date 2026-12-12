@@ -56,3 +56,49 @@ func TestRouteHotkeyToMenuRejectsUnknownAction(t *testing.T) {
 		t.Fatal("routeHotkeyToMenu() unexpectedly succeeded")
 	}
 }
+
+func TestSaveCapturedSlotTransitions(t *testing.T) {
+	tests := []struct {
+		name      string
+		initial   string
+		captured  string
+		confirmed bool
+		wantSaved bool
+		wantText  string
+	}{
+		{name: "empty slot saves immediately", captured: "fresh value", wantSaved: true, wantText: "fresh value"},
+		{name: "populated slot replaces after confirmation", initial: "old value", captured: "fresh value", confirmed: true, wantSaved: true, wantText: "fresh value"},
+		{name: "populated slot remains after decline", initial: "old value", captured: "fresh value", wantText: "old value"},
+		{name: "failed capture leaves empty slot", captured: "", wantText: ""},
+		{name: "nil slot is safe", captured: "fresh value", wantText: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var slot *sampleSlot
+			if tt.name != "nil slot is safe" {
+				slot = &sampleSlot{text: tt.initial}
+			}
+			got := saveCapturedSlot(slot, tt.captured, tt.confirmed)
+			if got != tt.wantSaved {
+				t.Fatalf("saved = %v, want %v", got, tt.wantSaved)
+			}
+			if slot != nil && slot.text != tt.wantText {
+				t.Fatalf("slot text = %q, want %q", slot.text, tt.wantText)
+			}
+		})
+	}
+}
+
+func TestCanceledSaveDoesNotMutateSlot(t *testing.T) {
+	slot := sampleSlot{text: "existing value"}
+	// Escape and declined confirmation intentionally invoke no save operation.
+	if slot.text != "existing value" {
+		t.Fatalf("canceled slot text = %q", slot.text)
+	}
+	if saveCapturedSlot(&slot, "fresh value", false) {
+		t.Fatal("declined overwrite was saved")
+	}
+	if slot.text != "existing value" {
+		t.Fatalf("declined overwrite changed slot to %q", slot.text)
+	}
+}

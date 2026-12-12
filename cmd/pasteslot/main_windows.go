@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync/atomic"
 
 	"github.com/golang-gui/goui/gui"
 	"github.com/golang-gui/goui/ui"
@@ -28,7 +29,13 @@ type sampleSlot struct {
 var sampleSlots = []sampleSlot{
 	{key: "1", name: "Email address", text: "hello@example.test"},
 	{key: "2", name: "Meeting link", text: "https://example.test/meeting"},
-	{key: "3", name: "Terminal command", text: "go test ./..."},
+	{key: "3", name: "Empty sample slot"},
+}
+
+type sampleMenuState struct {
+	lastAction *ui.State[string]
+	target     *uintptr
+	captured   *string
 }
 
 func main() {
@@ -75,19 +82,55 @@ func run() error {
 	return ui.Run("com.pasteslot.app", func(app ui.App) ui.RootView {
 		lastAction := ui.MakeState("Choose a mode to open the shared slot list.")
 		var currentTarget uintptr
+		var capturedText string
+		var saveBusy atomic.Bool
+		state := sampleMenuState{lastAction: &lastAction, target: &currentTarget, captured: &capturedText}
 		if len(startup) != 0 {
 			lastAction.Set(strings.Join(startup, " | "))
+		}
+		clearCaptureAfterMenuClose := func() {
+			app.Post(func() {
+				cancelCapturedSave(&capturedText)
+				saveBusy.Store(false)
+			})
 		}
 		go func() {
 			for event := range hotkeys.Events() {
 				event := event
+				if event.Action == platform.Save {
+					if !saveBusy.CompareAndSwap(false, true) {
+						app.Post(func() { lastAction.Set("A save capture is already in progress.") })
+						continue
+					}
+					go func() {
+						text, err := platform.CopySelectedText(event.Target)
+						app.Post(func() {
+							currentTarget = event.Target
+							if err != nil {
+								cancelCapturedSave(&capturedText)
+								saveBusy.Store(false)
+								lastAction.Set("Save capture failed: " + err.Error())
+								return
+							}
+							capturedText = text
+							if err := openSampleMenu(app, platform.Save, state); err != nil {
+								cancelCapturedSave(&capturedText)
+								saveBusy.Store(false)
+								lastAction.Set(fmt.Sprintf("Save shortcut could not open its menu: %v", err))
+								return
+							}
+							lastAction.Set("Fresh selected text captured. Choose an empty slot or confirm replacement.")
+						})
+					}()
+					continue
+				}
 				app.Post(func() {
 					currentTarget = event.Target
 					if currentTarget == 0 {
 						lastAction.Set("Paste shortcut received no foreground target.")
 						return
 					}
-					if err := openSampleMenu(app, event.Action); err != nil {
+					if err := openSampleMenu(app, event.Action, state); err != nil {
 						lastAction.Set(fmt.Sprintf("%s shortcut could not open its menu: %v", actionLabel(event.Action), err))
 						return
 					}
@@ -102,10 +145,10 @@ func run() error {
 			Content(ui.VBox(
 				ui.Label("PasteSlot shared popup prototype"),
 				ui.Label("Global shortcuts are configurable at launch with -paste-hotkey and -save-hotkey."),
-				ui.Label("Events arrive through the Windows message queue; Escape closes the sample menu."),
+				ui.Label("Save requests Ctrl+C from the prior foreground app; Escape cancels without changing a sample slot."),
 				ui.HBox(
-					ui.MenuButton("Open paste popup").ID(pasteMenuWidgetID).Menu(slotMenu(app, "Paste", &lastAction, &currentTarget)...),
-					ui.MenuButton("Open save popup").ID(saveMenuWidgetID).Menu(slotMenu(app, "Save", &lastAction, &currentTarget)...),
+					ui.MenuButton("Open paste popup").ID(pasteMenuWidgetID).Menu(slotMenu(app, "Paste", state)...).OnClosed(clearCaptureAfterMenuClose),
+					ui.MenuButton("Open save popup").ID(saveMenuWidgetID).Menu(slotMenu(app, "Save", state)...).OnClosed(clearCaptureAfterMenuClose),
 				).Spacing(12),
 				ui.Label("").BindText(&lastAction),
 			).Padding(20).Spacing(16))
@@ -119,7 +162,7 @@ func actionLabel(action platform.Action) string {
 	return "Paste"
 }
 
-func openSampleMenu(app ui.App, action platform.Action) error {
+func openSampleMenu(app ui.App, action platform.Action, state sampleMenuState) error {
 	return routeHotkeyToMenu(action, func(widgetID string) error {
 		widget := app.FindWidget("main", widgetID)
 		if widget == nil {
@@ -129,6 +172,8 @@ func openSampleMenu(app ui.App, action platform.Action) error {
 		if !ok {
 			return fmt.Errorf("widget %q has unexpected type %T", widgetID, widget)
 		}
+		mode := actionLabel(action)
+		button.SetMenu(ui.Menu(slotMenu(app, mode, state)...))
 		if err := button.Open(); err != nil {
 			return fmt.Errorf("open menu widget %q: %w", widgetID, err)
 		}
@@ -152,30 +197,73 @@ func routeHotkeyToMenu(action platform.Action, open func(widgetID string) error)
 	return open(widgetID)
 }
 
-func slotMenu(app ui.App, mode string, lastAction *ui.State[string], target *uintptr) []*ui.MenuItemView {
+func slotMenu(app ui.App, mode string, state sampleMenuState) []*ui.MenuItemView {
 	items := make([]*ui.MenuItemView, 0, len(sampleSlots)+2)
 	items = append(items, ui.MenuItem(mode+" mode — choose a slot").Enabled(false), ui.MenuSeparator())
-	for _, slot := range sampleSlots {
-		slot := slot
-		items = append(items, ui.MenuItem(slot.key+"  "+slot.name, func() {
-			capturedTarget := *target
-			*target = 0
-			if mode != "Paste" {
-				lastAction.Set("Save mode is not part of this paste prototype.")
-				return
-			}
-			lastAction.Set("Pasting the " + slot.name + " sample slot.")
-			go func() {
-				err := platform.PasteText(capturedTarget, slot.text)
-				app.Post(func() {
-					if err != nil {
-						lastAction.Set("Paste failed: " + err.Error())
-						return
-					}
-					lastAction.Set("Pasted the " + slot.name + " sample slot; previous plain-text clipboard contents were restored.")
-				})
-			}()
-		}))
+	for index := range sampleSlots {
+		slot := &sampleSlots[index]
+		label := slot.key + "  " + slot.name
+		if mode == "Paste" {
+			items = append(items, ui.MenuItem(label, func() {
+				target := *state.target
+				*state.target = 0
+				if slot.text == "" {
+					state.lastAction.Set("Empty sample slots cannot be pasted.")
+					return
+				}
+				state.lastAction.Set("Pasting the " + slot.name + " sample slot.")
+				go func() {
+					err := platform.PasteText(target, slot.text)
+					app.Post(func() {
+						if err != nil {
+							state.lastAction.Set("Paste failed: " + err.Error())
+							return
+						}
+						state.lastAction.Set("Pasted the " + slot.name + " sample slot; previous plain-text clipboard contents were restored.")
+					})
+				}()
+			}))
+			continue
+		}
+		if slot.text == "" {
+			items = append(items, ui.MenuItem(label+" (empty)", func() {
+				if saveCapturedSlot(slot, *state.captured, false) {
+					state.lastAction.Set("Saved selected text to " + slot.name + ".")
+				} else {
+					state.lastAction.Set("Save canceled; the sample slot was unchanged.")
+				}
+				cancelCapturedSave(state.captured)
+			}))
+			continue
+		}
+		items = append(items, ui.MenuItem(label).Submenu(
+			ui.MenuItem("Replace with captured text", func() {
+				if saveCapturedSlot(slot, *state.captured, true) {
+					state.lastAction.Set("Replaced the " + slot.name + " sample slot after confirmation.")
+				} else {
+					state.lastAction.Set("Save canceled; the sample slot was unchanged.")
+				}
+				cancelCapturedSave(state.captured)
+			}),
+			ui.MenuItem("Keep current slot", func() {
+				cancelCapturedSave(state.captured)
+				state.lastAction.Set("Replacement declined; the sample slot was unchanged.")
+			}),
+		))
 	}
 	return items
+}
+
+func saveCapturedSlot(slot *sampleSlot, captured string, confirmed bool) bool {
+	if slot == nil || captured == "" || slot.text != "" && !confirmed {
+		return false
+	}
+	slot.text = captured
+	return true
+}
+
+func cancelCapturedSave(captured *string) {
+	if captured != nil {
+		*captured = ""
+	}
 }
