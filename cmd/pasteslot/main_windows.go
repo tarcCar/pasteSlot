@@ -211,15 +211,16 @@ func slotMenu(app ui.App, mode string, state sampleMenuState) []*ui.MenuItemView
 					state.lastAction.Set("Empty sample slots cannot be pasted.")
 					return
 				}
-				state.lastAction.Set("Pasting the " + slot.name + " sample slot.")
+				slotName, slotText := snapshotSlotForPaste(slot)
+				state.lastAction.Set("Pasting the " + slotName + " sample slot.")
 				go func() {
-					err := platform.PasteText(target, slot.text)
+					err := platform.PasteText(target, slotText)
 					app.Post(func() {
 						if err != nil {
 							state.lastAction.Set("Paste failed: " + err.Error())
 							return
 						}
-						state.lastAction.Set("Pasted the " + slot.name + " sample slot; previous plain-text clipboard contents were restored.")
+						state.lastAction.Set("Pasted the " + slotName + " sample slot; previous plain-text clipboard contents were restored.")
 					})
 				}()
 			}))
@@ -252,6 +253,13 @@ func slotMenu(app ui.App, mode string, state sampleMenuState) []*ui.MenuItemView
 		))
 	}
 	return items
+}
+
+func snapshotSlotForPaste(slot *sampleSlot) (name, text string) {
+	if slot == nil {
+		return "", ""
+	}
+	return slot.name, slot.text
 }
 
 func saveCapturedSlot(slot *sampleSlot, captured string, confirmed bool) bool {

@@ -102,3 +102,15 @@ func TestCanceledSaveDoesNotMutateSlot(t *testing.T) {
 		t.Fatalf("declined overwrite changed slot to %q", slot.text)
 	}
 }
+
+func TestSnapshotSlotForPasteCopiesMutableFields(t *testing.T) {
+	slot := &sampleSlot{name: "original name", text: "original text"}
+	name, text := snapshotSlotForPaste(slot)
+
+	slot.name = "replacement name"
+	slot.text = "replacement text"
+
+	if name != "original name" || text != "original text" {
+		t.Fatalf("snapshot = (%q, %q), want original slot values", name, text)
+	}
+}
