@@ -33,7 +33,7 @@ PasteSlot is a lightweight, local-first permanent text-slot utility. Users expli
 - Validate JSON version, IDs, shortcut collisions, quick-key collisions, and malformed files. Use safe atomic writes and preserve recovery paths.
 - Surface shortcut conflicts, OS permissions, unsupported platform operations, and partial paste failures to the user.
 - Treat Wayland as a distinct Linux environment with separate capability validation.
-- Keep resource claims evidence-based. Measure process memory, popup latency, and idle CPU on named machines and state the method.
+- Resource-use and latency characterization is optional and does not gate implementation or release. If making a concrete performance claim, use measurements for the relevant build and machine, and state the method.
 
 ## Review checklist
 

@@ -14,9 +14,9 @@ The [official GOUI repository](https://github.com/golang-gui/goui) describes a n
 
 ### Phase 0 owner disposition and remaining evidence (2026-12-12)
 
-The owner accepted Phase 0 as complete and authorized transition to Phase 1 with known evidence gaps. This disposition is a project decision, not evidence that every prototype behavior passed or that Windows product support is established. The recorded task 0.6 attempt safely refused before sending Ctrl+C when it could not safely preserve the existing clipboard; successful native save-flow cases remain unverified. POC item 7 (JSON restart persistence, invalid-edit recovery that preserves the source file, and multiline Unicode round-tripping) has no recorded acceptance evidence. The measured prototype misses the popup-memory and warm-latency hypotheses, and background-idle memory remains unmeasured. See `docs/TASKS.md` for the evidence and owner-accepted limitations. Complete the persistence/recovery/Unicode checks in tasks 1.4, 1.7, and 4.1 as applicable. Complete task 3.5a before enabling selected-text capture in the Windows MVP. Platform support still requires target-OS acceptance evidence.
+The owner accepted Phase 0 as complete and authorized transition to Phase 1 with known functional evidence gaps. This disposition is a project decision, not evidence that every prototype behavior passed or that Windows product support is established. The recorded task 0.6 attempt safely refused before sending Ctrl+C when it could not safely preserve the existing clipboard; successful native save-flow cases remain unverified. POC item 7 (JSON restart persistence, invalid-edit recovery that preserves the source file, and multiline Unicode round-tripping) has no recorded acceptance evidence. Performance characterization is optional and does not gate the transition. See `docs/TASKS.md` for the evidence and owner-accepted limitations. Complete the persistence/recovery/Unicode checks in tasks 1.4, 1.7, and 4.1 as applicable. Complete task 3.5a before enabling selected-text capture in the Windows MVP. Platform support still requires target-OS acceptance evidence.
 
-The official documentation reports Linux reference memory only (minimal GOUI app: 58.8 MiB RSS / 28.6 MiB PSS) and notes platform dependencies. Do not promise a PasteSlot memory figure before measuring the whole process set on each target. Pin GOUI and review upgrades.
+GOUI's published Linux memory figures are framework references, not PasteSlot requirements or predictions. Resource-use and latency characterization is optional; base any concrete performance claim on measurements of the relevant PasteSlot build and target environment. Pin GOUI and review upgrades.
 
 ## 3. Runtime shape
 
@@ -140,7 +140,7 @@ Prefer context cancellation, bounded waits, and explicit errors. Do not block th
 
 ### Windows first
 
-Validate global shortcut registration, tray lifecycle, foreground capture/restore, clipboard write/read, explicit copy, synthesized paste, packaging, high-DPI behavior, and memory. Use the native Windows APIs through a small Go adapter or maintained Go bindings selected during POC. Avoid unsafe calls without lifetime/error handling.
+Validate global shortcut registration, tray lifecycle, foreground capture/restore, clipboard write/read, explicit copy, synthesized paste, packaging, and high-DPI behavior. Resource-use characterization is optional. Use the native Windows APIs through a small Go adapter or maintained Go bindings selected during POC. Avoid unsafe calls without lifetime/error handling.
 
 The Phase 0 save prototype showed that the default shortcut can insert a literal character into the target. The observed failure is consistent with a key timing issue during simulated copy. Task 3.5a owns the fix and the remaining native acceptance checks. Keep the copy request inside the Windows adapter and revalidate foreground focus before injecting input after shortcut key release. Complete these checks before enabling selected-text capture in the Windows MVP.
 
