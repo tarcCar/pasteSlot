@@ -138,6 +138,8 @@ Prefer context cancellation, bounded waits, and explicit errors. Do not block th
 
 Validate global shortcut registration, tray lifecycle, foreground capture/restore, clipboard write/read, explicit copy, synthesized paste, packaging, high-DPI behavior, and memory. Use the native Windows APIs through a small Go adapter or maintained Go bindings selected during POC. Avoid unsafe calls without lifetime/error handling.
 
+The Phase 0 save prototype showed that the default shortcut can insert a literal character into the target. The observed failure is consistent with a key timing issue during simulated copy. Task 3.5a owns the fix and the remaining native acceptance checks. Keep the copy request inside the Windows adapter and revalidate foreground focus before injecting input after shortcut key release. Complete these checks before enabling selected-text capture in the Windows MVP.
+
 ### macOS
 
 Implement a separate adapter after Windows workflow is stable. Verify global shortcut mechanism, status item, paste/copy input permission requirements, app identity/signing, and clipboard restoration. Report and request permissions only when needed.
