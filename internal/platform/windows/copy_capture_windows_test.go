@@ -185,6 +185,9 @@ func TestCopySelectedTextFailurePathsCleanUpAndDoNotExposeText(t *testing.T) {
 			if ops.calls[len(ops.calls)-1] != "close-listener" {
 				t.Fatalf("listener not cleaned up: %v", ops.calls)
 			}
+			if stage == "read" && !containsString(ops.calls, "restore") {
+				t.Fatalf("prior clipboard was not restored after a failed read: %v", ops.calls)
+			}
 		})
 	}
 }
