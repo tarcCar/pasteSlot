@@ -35,7 +35,7 @@ Tasks are ordered by dependency. Each implementation task should include focused
 
 ## Phase 1 — Shared core and configuration
 
-- [ ] 1.1 Create Go module, package layout, pinned GOUI dependency, build metadata, and Windows-only initial entry point.
+- [x] 1.1 Create Go module, package layout, pinned GOUI dependency, build metadata, and Windows-only initial entry point. The existing module pins Go 1.24 and GOUI v0.8.2; the Windows entrypoint now exposes linker-settable version provenance and the actual layout/build commands are documented in README and ARCHITECTURE.
 - [ ] 1.2 Define slot, settings, shortcut, and versioned config types with stable IDs and documented defaults.
 - [ ] 1.3 Implement config path resolution for Windows and first-run defaults.
 - [ ] 1.4 Implement JSON load, strict validation, known-version migration, and invalid-file recovery behavior; verify that invalid edits preserve the source file and last valid state.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/golang-gui/goui/gui"
 	"github.com/golang-gui/goui/ui"
+	"pasteslot/internal/buildinfo"
 	platform "pasteslot/internal/platform/windows"
 )
 
@@ -45,9 +46,14 @@ func main() {
 }
 
 func run() error {
+	showVersion := flag.Bool("version", false, "print build metadata and exit")
 	pasteChord := flag.String("paste-hotkey", "CTRL+SHIFT+V", "global shortcut for the paste sample")
 	saveChord := flag.String("save-hotkey", "CTRL+SHIFT+C", "global shortcut for the save sample")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(buildinfo.Summary())
+		return nil
+	}
 
 	pasteBinding, err := platform.ParseBinding(*pasteChord)
 	if err != nil {

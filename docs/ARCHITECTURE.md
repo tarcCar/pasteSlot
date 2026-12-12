@@ -37,8 +37,9 @@ The app coordinator owns state transitions and workflow policy. UI callbacks sen
 ## 4. Suggested source layout
 
 ```text
-cmd/pasteslot/main.go
+cmd/pasteslot/main_windows.go   # current Windows-only prototype entry point
 internal/app/                 # lifecycle, coordinator, actions
+internal/buildinfo/            # content-free executable version provenance
 internal/config/              # schema, defaults, validation, migrations
 internal/slots/               # slot model and use cases
 internal/persistence/         # atomic JSON load/save and path selection
@@ -48,6 +49,8 @@ internal/platform/darwin/     # later adapter
 internal/platform/linux/      # later adapter; separate X11/Wayland capabilities
 internal/ui/                  # GOUI app, shared popup, settings, tray-facing actions
 ```
+
+Only the Windows-specific entry point currently exists; the other packages above are the planned shared layout. The current prototype's build and run commands are documented in `README.md`. Building or cross-compiling alone does not establish OS support.
 
 Avoid package splitting beyond useful ownership boundaries. Keep OS build constraints in adapter packages and ensure unsupported platform builds fail clearly rather than silently selecting a stub that claims support.
 
