@@ -21,6 +21,27 @@ $env:CGO_ENABLED = '0'
 go build -trimpath -ldflags="-s -w -H=windowsgui" -o pasteslot.exe ./cmd/pasteslot
 ```
 
-The current entry point is only a GOUI window bootstrap. It does not yet register global shortcuts, create a tray icon, access the clipboard, or paste text. Validate the GOUI window behavior and Windows integration in the proof-of-concept tasks before adding the application core.
+For a release build, set version provenance with Go linker flags. Keep the values free of spaces so PowerShell passes them as one argument:
+
+```powershell
+$version = '0.1.0'
+$commit = (git rev-parse --short HEAD)
+$buildTime = (Get-Date -AsUTC -Format "yyyy-MM-ddTHH:mm:ssZ")
+$ldflags = "-s -w -H=windowsgui -X=pasteslot/internal/buildinfo.Version=$version -X=pasteslot/internal/buildinfo.Commit=$commit -X=pasteslot/internal/buildinfo.BuildTime=$buildTime"
+go build -trimpath -ldflags=$ldflags -o pasteslot.exe ./cmd/pasteslot
+```
+
+Run `pasteslot.exe -version` to display the embedded version, commit, and build time in a Windows message box. Unset linker values use `dev` and `unknown` defaults. This runtime metadata is separate from Windows executable version resources and installer metadata, which are release packaging work.
+
+## Current source layout
+
+- `cmd/pasteslot/main_windows.go` is the Windows-only executable entry point and GOUI prototype bootstrap.
+- `internal/buildinfo/` holds content-free version provenance for the executable.
+- `internal/platform/windows/` owns the current Windows integration prototypes.
+- `cmd/tray-prototype/` contains the standalone tray prototype.
+
+There is not yet a shared core or configuration package. The initial executable is built for Windows; compilation is not a platform support claim. See `docs/TASKS.md` for the implementation and acceptance sequence.
+
+The current executable is a proof-of-concept bootstrap with Windows global hotkey, copy, and paste integration. It uses in-memory sample slots and does not yet provide the production app core, tray lifecycle, or persistent configuration.
 
 Project requirements and implementation guidance are in [`docs/`](docs/).

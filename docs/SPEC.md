@@ -43,12 +43,32 @@ Selected-text capture is best-effort: operating systems generally expose clipboa
 ### Slots and persistence
 
 - Support a documented initial set of ten quick slots (`1`–`9`, `0`), with stable IDs, editable names, text, and configurable quick keys. The data model should not make ten a permanent architectural limit.
+- Version 1 uses a top-level `version`, `slots`, `shortcuts`, and `settings` object. Each slot has `id`, `name`, `text`, and `quick_key`; shortcut chords have portable `modifiers` and symbolic `key` fields. Modifier names are lowercase and ordered `ctrl`, `alt`, `shift`, `meta`; they are not OS key codes.
+- First-run defaults are ten empty slots named `Slot 1` through `Slot 10`, with stable IDs `slot-1` through `slot-10` and quick keys `1` through `9`, then `0`. The paste and save shortcuts default to Ctrl+Shift+V and Ctrl+Shift+C. Settings default to overwrite confirmation on, system theme, and start on login off. Theme values are `system`, `light`, or `dark`; a saved preference does not imply that every platform can apply it.
 - Persist slots and settings locally in one versioned JSON configuration file. Use atomic replacement (temporary file, flush/close, rename where supported) to reduce corruption risk.
 - Provide sensible defaults on first run. Create the data directory with user-only permissions where supported.
 - Validate schema, duplicate IDs, invalid/duplicate shortcuts, and malformed JSON. On invalid external edits, retain the last valid in-memory configuration, notify the user, and preserve the invalid file for recovery rather than overwriting it.
 - Save edits from the UI immediately or with an explicit save action; the selected behavior must be consistent and visible.
 - Support direct JSON editing. Reload changes on app restart for MVP. Live file watching is deferred unless implemented with robust atomic-write and conflict behavior.
 - Support empty slots and multiline Unicode text. Do not truncate persisted text silently.
+
+The following abbreviated JSON shows the version 1 field names and the first default slot; a complete first-run configuration contains all ten defaults listed above. Slot text is plain text in the local file and is not encrypted.
+
+```json
+{
+  "version": 1,
+  "slots": [{"id": "slot-1", "name": "Slot 1", "text": "", "quick_key": "1"}],
+  "shortcuts": {
+    "paste": {"modifiers": ["ctrl", "shift"], "key": "V"},
+    "save": {"modifiers": ["ctrl", "shift"], "key": "C"}
+  },
+  "settings": {
+    "confirm_overwrite": true,
+    "theme": "system",
+    "start_on_login": false
+  }
+}
+```
 
 ### Shortcuts and popup
 

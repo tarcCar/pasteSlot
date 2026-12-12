@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"pasteslot/internal/buildinfo"
 	platform "pasteslot/internal/platform/windows"
 )
 
@@ -54,6 +55,42 @@ func TestRouteHotkeyToMenuRejectsUnknownAction(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("routeHotkeyToMenu() unexpectedly succeeded")
+	}
+}
+
+func TestShowBuildInfoPassesSummaryToDisplay(t *testing.T) {
+	oldVersion, oldCommit, oldBuildTime := buildinfo.Version, buildinfo.Commit, buildinfo.BuildTime
+	t.Cleanup(func() {
+		buildinfo.Version, buildinfo.Commit, buildinfo.BuildTime = oldVersion, oldCommit, oldBuildTime
+	})
+	buildinfo.Version, buildinfo.Commit, buildinfo.BuildTime = "1.2.3", "abc123", "2026-12-12T10:00:00Z"
+
+	var gotTitle, gotMessage string
+	if err := showBuildInfo(func(title, message string) error {
+		gotTitle, gotMessage = title, message
+		return nil
+	}); err != nil {
+		t.Fatalf("showBuildInfo() error = %v", err)
+	}
+	if gotTitle != "PasteSlot build information" {
+		t.Fatalf("display title = %q", gotTitle)
+	}
+	if gotMessage != "PasteSlot 1.2.3 (commit abc123, built 2026-12-12T10:00:00Z)" {
+		t.Fatalf("display message = %q", gotMessage)
+	}
+}
+
+func TestShowBuildInfoPropagatesDisplayError(t *testing.T) {
+	wantErr := errors.New("display unavailable")
+	err := showBuildInfo(func(string, string) error { return wantErr })
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("showBuildInfo() error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestShowBuildInfoRejectsMissingDisplay(t *testing.T) {
+	if err := showBuildInfo(nil); err == nil {
+		t.Fatal("showBuildInfo(nil) unexpectedly succeeded")
 	}
 }
 

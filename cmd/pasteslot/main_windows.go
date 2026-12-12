@@ -12,6 +12,9 @@ import (
 
 	"github.com/golang-gui/goui/gui"
 	"github.com/golang-gui/goui/ui"
+	"pasteslot/internal/buildinfo"
+	"pasteslot/internal/config"
+	"pasteslot/internal/persistence"
 	platform "pasteslot/internal/platform/windows"
 )
 
@@ -45,9 +48,26 @@ func main() {
 }
 
 func run() error {
+	showVersion := flag.Bool("version", false, "show build metadata and exit")
 	pasteChord := flag.String("paste-hotkey", "CTRL+SHIFT+V", "global shortcut for the paste sample")
 	saveChord := flag.String("save-hotkey", "CTRL+SHIFT+C", "global shortcut for the save sample")
 	flag.Parse()
+	if *showVersion {
+		return showBuildInfo(platform.ShowMessageBox)
+	}
+	configPath, err := persistence.ConfigPath()
+	if err != nil {
+		return err
+	}
+	initialConfig, firstRun, loadErr := persistence.LoadConfig(configPath)
+	loadStatus := "Configuration parsed and validated; the popup still uses prototype sample slots."
+	if loadErr != nil {
+		// Keep the invalid source available for recovery. Defaults are used only
+		// for this prototype session and are never written over the file here.
+		initialConfig = config.Defaults()
+		firstRun = false
+		loadStatus = "Configuration could not be loaded; using defaults for this session. " + loadErr.Error()
+	}
 
 	pasteBinding, err := platform.ParseBinding(*pasteChord)
 	if err != nil {
@@ -67,7 +87,11 @@ func run() error {
 		}
 	}()
 
-	var startup []string
+	startup := []string{fmt.Sprintf("Configuration path: %s", configPath)}
+	if firstRun {
+		loadStatus = fmt.Sprintf("First-run defaults ready (%d slots); saving is not implemented yet.", len(initialConfig.Slots))
+	}
+	startup = append(startup, loadStatus)
 	if err := hotkeys.Rebind(platform.Paste, pasteBinding); err != nil {
 		startup = append(startup, "Paste shortcut unavailable: "+err.Error())
 	} else {
@@ -153,6 +177,13 @@ func run() error {
 				ui.Label("").BindText(&lastAction),
 			).Padding(20).Spacing(16))
 	})
+}
+
+func showBuildInfo(display func(title, message string) error) error {
+	if display == nil {
+		return errors.New("build information display is unavailable")
+	}
+	return display("PasteSlot build information", buildinfo.Summary())
 }
 
 func actionLabel(action platform.Action) string {

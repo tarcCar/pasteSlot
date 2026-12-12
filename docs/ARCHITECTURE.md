@@ -37,8 +37,9 @@ The app coordinator owns state transitions and workflow policy. UI callbacks sen
 ## 4. Suggested source layout
 
 ```text
-cmd/pasteslot/main.go
+cmd/pasteslot/main_windows.go   # current Windows-only prototype entry point
 internal/app/                 # lifecycle, coordinator, actions
+internal/buildinfo/            # content-free executable version provenance
 internal/config/              # schema, defaults, validation, migrations
 internal/slots/               # slot model and use cases
 internal/persistence/         # atomic JSON load/save and path selection
@@ -49,27 +50,17 @@ internal/platform/linux/      # later adapter; separate X11/Wayland capabilities
 internal/ui/                  # GOUI app, shared popup, settings, tray-facing actions
 ```
 
+Only the Windows-specific entry point currently exists; the other packages above are the planned shared layout. The current prototype's build and run commands are documented in `README.md`. Building or cross-compiling alone does not establish OS support.
+
 Avoid package splitting beyond useful ownership boundaries. Keep OS build constraints in adapter packages and ensure unsupported platform builds fail clearly rather than silently selecting a stub that claims support.
 
 ## 5. Core model
 
-```go
-type Slot struct {
-    ID      string `json:"id"`
-    Name    string `json:"name"`
-    QuickKey string `json:"quickKey,omitempty"`
-    Text    string `json:"text"`
-}
+`internal/config` defines the platform-independent version 1 JSON contract. Its `Config` contains `Version`, `Slots`, `Shortcuts`, and `Settings`. A `Slot` stores stable `ID`, editable `Name`, plain-text `Text`, and `QuickKey`. `Shortcuts` groups paste/save `Shortcut` values, each with portable modifier names and a symbolic key name; persisted values do not contain OS virtual-key codes. `Settings` stores overwrite confirmation, theme (`system`, `light`, or `dark`), and start-on-login preference. The JSON field names and a representative fragment are specified in `docs/SPEC.md`.
 
-type Config struct {
-    Version   int      `json:"version"`
-    Settings  Settings `json:"settings"`
-    Shortcuts Shortcuts `json:"shortcuts"`
-    Slots     []Slot   `json:"slots"`
-}
-```
+`config.Defaults()` returns schema version 1 with ten empty slots named `Slot 1` through `Slot 10`, IDs `slot-1` through `slot-10`, and quick keys `1` through `9`, then `0`. The default global shortcuts are Ctrl+Shift+V and Ctrl+Shift+C. Preferences default to overwrite confirmation enabled, system theme, and start on login disabled. These are data defaults only; they do not establish that a platform supports applying a preference.
 
-Types are illustrative; settle exact fields with validation and migration needs before implementation. Slot IDs are stable and independent of array position. Do not keep redundant fields unless their relationship is validated.
+This package currently supplies the model and defaults. Config path resolution, parsing, validation, migration, recovery, and persistence are separate Phase 1 tasks; do not infer that those behaviors exist from the model types.
 
 ## 6. Platform boundary
 
@@ -124,6 +115,7 @@ Prefer context cancellation, bounded waits, and explicit errors. Do not block th
 - Resolve the platform-specific user config directory using documented OS conventions; filenames and permissions are adapter/path concerns.
 - Load with a strict schema/version check. Migrate known older versions explicitly; reject unknown future versions safely.
 - Validate unique slot IDs, unique non-empty quick keys, and non-conflicting shortcuts before activating a config.
+- Version 1 is the initial persisted schema. The shared loader accepts v1 and rejects unsupported versions; no legacy conversion is defined until an earlier persisted format exists. Loading is read-only, and callers replace active config only after the complete candidate validates.
 - Save to a temporary file in the same directory, flush and close, then atomically replace where supported. Preserve a backup or invalid input when recovery is needed.
 - Serialize writes so concurrent UI edits cannot overwrite newer data. UI settings reload/edit conflict behavior should be explicit.
 - MVP reads external JSON edits on next launch; no watcher is required.
