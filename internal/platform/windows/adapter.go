@@ -32,6 +32,11 @@ var (
 // Event is a message delivered by RegisterHotKey and the Windows message loop.
 type Event struct {
 	Action Action
+	Target uintptr
+}
+
+func captureHotkeyTarget(action Action, foreground func() uintptr) Event {
+	return Event{Action: action, Target: foreground()}
 }
 
 // Adapter owns global hotkey registrations on a dedicated Windows message thread.
@@ -202,8 +207,9 @@ func (a *Adapter) messageThread() {
 		switch msg.message {
 		case wmHotkey:
 			if action, ok := registry.actionForID(int(msg.wParam)); ok {
+				event := captureHotkeyTarget(action, func() uintptr { return uintptr(winapi.GetForegroundWindow()) })
 				select {
-				case a.events <- Event{Action: action}:
+				case a.events <- event:
 				default:
 					// Keep the native message loop responsive if the UI is shutting down.
 				}

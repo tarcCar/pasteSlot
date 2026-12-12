@@ -22,12 +22,13 @@ const (
 type sampleSlot struct {
 	key  string
 	name string
+	text string
 }
 
 var sampleSlots = []sampleSlot{
-	{key: "1", name: "Email address"},
-	{key: "2", name: "Meeting link"},
-	{key: "3", name: "Terminal command"},
+	{key: "1", name: "Email address", text: "hello@example.test"},
+	{key: "2", name: "Meeting link", text: "https://example.test/meeting"},
+	{key: "3", name: "Terminal command", text: "go test ./..."},
 }
 
 func main() {
@@ -73,6 +74,7 @@ func run() error {
 
 	return ui.Run("com.pasteslot.app", func(app ui.App) ui.RootView {
 		lastAction := ui.MakeState("Choose a mode to open the shared slot list.")
+		var currentTarget uintptr
 		if len(startup) != 0 {
 			lastAction.Set(strings.Join(startup, " | "))
 		}
@@ -80,6 +82,11 @@ func run() error {
 			for event := range hotkeys.Events() {
 				event := event
 				app.Post(func() {
+					currentTarget = event.Target
+					if currentTarget == 0 {
+						lastAction.Set("Paste shortcut received no foreground target.")
+						return
+					}
 					if err := openSampleMenu(app, event.Action); err != nil {
 						lastAction.Set(fmt.Sprintf("%s shortcut could not open its menu: %v", actionLabel(event.Action), err))
 						return
@@ -97,8 +104,8 @@ func run() error {
 				ui.Label("Global shortcuts are configurable at launch with -paste-hotkey and -save-hotkey."),
 				ui.Label("Events arrive through the Windows message queue; Escape closes the sample menu."),
 				ui.HBox(
-					ui.MenuButton("Open paste popup").ID(pasteMenuWidgetID).Menu(slotMenu("Paste", &lastAction)...),
-					ui.MenuButton("Open save popup").ID(saveMenuWidgetID).Menu(slotMenu("Save", &lastAction)...),
+					ui.MenuButton("Open paste popup").ID(pasteMenuWidgetID).Menu(slotMenu(app, "Paste", &lastAction, &currentTarget)...),
+					ui.MenuButton("Open save popup").ID(saveMenuWidgetID).Menu(slotMenu(app, "Save", &lastAction, &currentTarget)...),
 				).Spacing(12),
 				ui.Label("").BindText(&lastAction),
 			).Padding(20).Spacing(16))
@@ -145,13 +152,29 @@ func routeHotkeyToMenu(action platform.Action, open func(widgetID string) error)
 	return open(widgetID)
 }
 
-func slotMenu(mode string, lastAction *ui.State[string]) []*ui.MenuItemView {
+func slotMenu(app ui.App, mode string, lastAction *ui.State[string], target *uintptr) []*ui.MenuItemView {
 	items := make([]*ui.MenuItemView, 0, len(sampleSlots)+2)
 	items = append(items, ui.MenuItem(mode+" mode — choose a slot").Enabled(false), ui.MenuSeparator())
 	for _, slot := range sampleSlots {
 		slot := slot
 		items = append(items, ui.MenuItem(slot.key+"  "+slot.name, func() {
-			lastAction.Set("Selected the " + slot.name + " sample slot in " + mode + " mode.")
+			capturedTarget := *target
+			*target = 0
+			if mode != "Paste" {
+				lastAction.Set("Save mode is not part of this paste prototype.")
+				return
+			}
+			lastAction.Set("Pasting the " + slot.name + " sample slot.")
+			go func() {
+				err := platform.PasteText(capturedTarget, slot.text)
+				app.Post(func() {
+					if err != nil {
+						lastAction.Set("Paste failed: " + err.Error())
+						return
+					}
+					lastAction.Set("Pasted the " + slot.name + " sample slot; previous plain-text clipboard contents were restored.")
+				})
+			}()
 		}))
 	}
 	return items
