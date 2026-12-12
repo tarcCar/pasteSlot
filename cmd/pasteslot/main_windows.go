@@ -46,13 +46,12 @@ func main() {
 }
 
 func run() error {
-	showVersion := flag.Bool("version", false, "print build metadata and exit")
+	showVersion := flag.Bool("version", false, "show build metadata and exit")
 	pasteChord := flag.String("paste-hotkey", "CTRL+SHIFT+V", "global shortcut for the paste sample")
 	saveChord := flag.String("save-hotkey", "CTRL+SHIFT+C", "global shortcut for the save sample")
 	flag.Parse()
 	if *showVersion {
-		fmt.Println(buildinfo.Summary())
-		return nil
+		return showBuildInfo(platform.ShowMessageBox)
 	}
 
 	pasteBinding, err := platform.ParseBinding(*pasteChord)
@@ -159,6 +158,13 @@ func run() error {
 				ui.Label("").BindText(&lastAction),
 			).Padding(20).Spacing(16))
 	})
+}
+
+func showBuildInfo(display func(title, message string) error) error {
+	if display == nil {
+		return errors.New("build information display is unavailable")
+	}
+	return display("PasteSlot build information", buildinfo.Summary())
 }
 
 func actionLabel(action platform.Action) string {

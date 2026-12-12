@@ -31,7 +31,7 @@ $ldflags = "-s -w -H=windowsgui -X=pasteslot/internal/buildinfo.Version=$version
 go build -trimpath -ldflags=$ldflags -o pasteslot.exe ./cmd/pasteslot
 ```
 
-Run `pasteslot.exe -version` to print the embedded version, commit, and build time. Unset linker values use `dev` and `unknown` defaults. This runtime metadata is separate from Windows executable version resources and installer metadata, which are release packaging work.
+Run `pasteslot.exe -version` to display the embedded version, commit, and build time in a Windows message box. Unset linker values use `dev` and `unknown` defaults. This runtime metadata is separate from Windows executable version resources and installer metadata, which are release packaging work.
 
 ## Current source layout
 
