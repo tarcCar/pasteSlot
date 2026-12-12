@@ -116,6 +116,8 @@ Build a disposable Windows prototype using a pinned GOUI release and minimal nat
 
 **Gate:** proceed with GOUI only if the popup lifecycle and required native integrations work reliably on Windows, performance is acceptable or targets are consciously revised, and the adapter has a clear error path. If a required behavior cannot be delivered without unsupported access or fragile workarounds, document it and revise the product/platform plan before building the full app.
 
+**Current decision (2026-12-12): HOLD; this gate has not passed.** The recorded 0.6 attempt safely refused selected-text capture before Ctrl+C because the existing clipboard could not be safely preserved; successful capture and the remaining native save-flow cases are unverified. The checked 0.7 task has no supporting measurement record in the current checkout, so resource and latency targets cannot be assessed. See `docs/TASKS.md` task 0.8 for the evidence and limits. Keep Phase 1 paused until those native observations and reproducible measurements are recorded and evaluated. This decision does not establish a general Windows clipboard failure or platform support.
+
 ## 8. Acceptance criteria
 
 - A clean install creates defaults and starts without network access.

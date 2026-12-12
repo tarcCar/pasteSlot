@@ -12,6 +12,10 @@
 
 The [official GOUI repository](https://github.com/golang-gui/goui) describes a native Go UI for Windows, macOS, and Linux, native rendering/text, clipboard operations, windows, menus/overlays, shortcuts/input, and an evolving `v0.x` API. The official feature list does **not** claim an OS-level global-hotkey registration service or a system-tray API. In-window shortcuts and commands are not equivalent to global shortcuts. Therefore, those responsibilities belong to platform adapters unless a specific official API is verified in code and covered by the POC.
 
+### Current Windows proof-of-concept gate (2026-12-12)
+
+The Phase 1 feasibility gate is **on hold and has not passed**. The recorded GOUI popup and individual Windows shortcut, tray, and paste prototypes support continued evaluation of those components, but they do not establish a complete accepted workflow. The task 0.6 attempt safely refused before sending Ctrl+C when it could not safely preserve the existing clipboard; successful selected-text capture, actual restoration, timeout, cancellation, and overwrite behavior remain unverified. The checked task 0.7 has no measurement record in this checkout, so memory, latency, idle CPU, and executable-size results cannot be assessed. Reassess the gate after the missing native observations and reproducible measurements are documented. See `docs/TASKS.md` task 0.8.
+
 The official documentation reports Linux reference memory only (minimal GOUI app: 58.8 MiB RSS / 28.6 MiB PSS) and notes platform dependencies. Do not promise a PasteSlot memory figure before measuring the whole process set on each target. Pin GOUI and review upgrades.
 
 ## 3. Runtime shape
