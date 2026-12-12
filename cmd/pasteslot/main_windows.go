@@ -13,6 +13,7 @@ import (
 	"github.com/golang-gui/goui/gui"
 	"github.com/golang-gui/goui/ui"
 	"pasteslot/internal/buildinfo"
+	"pasteslot/internal/persistence"
 	platform "pasteslot/internal/platform/windows"
 )
 
@@ -53,6 +54,14 @@ func run() error {
 	if *showVersion {
 		return showBuildInfo(platform.ShowMessageBox)
 	}
+	configPath, err := persistence.ConfigPath()
+	if err != nil {
+		return err
+	}
+	initialConfig, firstRun, err := persistence.DefaultsIfMissing(configPath)
+	if err != nil {
+		return err
+	}
 
 	pasteBinding, err := platform.ParseBinding(*pasteChord)
 	if err != nil {
@@ -72,7 +81,12 @@ func run() error {
 		}
 	}()
 
-	var startup []string
+	startup := []string{fmt.Sprintf("Configuration path: %s", configPath)}
+	if firstRun {
+		startup = append(startup, fmt.Sprintf("First-run defaults ready (%d slots); configuration loading and saving are not implemented yet.", len(initialConfig.Slots)))
+	} else {
+		startup = append(startup, "A configuration file exists; loading will be available in a later task.")
+	}
 	if err := hotkeys.Rebind(platform.Paste, pasteBinding); err != nil {
 		startup = append(startup, "Paste shortcut unavailable: "+err.Error())
 	} else {

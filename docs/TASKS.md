@@ -37,7 +37,8 @@ Tasks are ordered by dependency. Each implementation task should include focused
 
 - [x] 1.1 Create Go module, package layout, pinned GOUI dependency, build metadata, and Windows-only initial entry point. The existing module pins Go 1.24 and GOUI v0.8.2; the Windows entrypoint now exposes linker-settable version provenance and the actual layout/build commands are documented in README and ARCHITECTURE.
 - [x] 1.2 Define slot, settings, shortcut, and versioned config types with stable IDs and documented defaults. Implemented in `internal/config`; schema version 1 and defaults are documented in `docs/SPEC.md` and `docs/ARCHITECTURE.md`.
-- [ ] 1.3 Implement config path resolution for Windows and first-run defaults.
+- [x] 1.3 Implement config path resolution for Windows and first-run defaults.
+  Windows/amd64 verification (Go 1.26.5): `go test ./internal/persistence ./internal/config` passed; `CGO_ENABLED=0 go build -trimpath -o "$env:TEMP\pasteslot-1.3.exe" ./cmd/pasteslot` passed; changed-file `gofmt -d` and `git diff --check` passed. Tests cover the per-user config path layout, empty-root rejection, independent in-memory defaults when the file is absent, and unchanged bytes/modification time when a file exists. Directory/file creation and JSON load/write remain deferred to tasks 1.4 and 1.5; no Windows ACL claim or platform support claim is made.
 - [ ] 1.4 Implement JSON load, strict validation, known-version migration, and invalid-file recovery behavior; verify that invalid edits preserve the source file and last valid state.
 - [ ] 1.5 Implement atomic serialized JSON writes and error reporting.
 - [ ] 1.6 Implement slot use cases: create/update, quick-key uniqueness, empty-slot handling, and overwrite policy.
