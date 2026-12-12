@@ -12,7 +12,9 @@ Tasks are ordered by dependency. Each implementation task should include focused
 - [x] 0.4 Prototype tray icon/menu independently of GOUI; verify one icon per process and clean shutdown.
 
   Windows verification (2026-12-11): The user confirmed manual validation of one icon per process, tray menu activation and the sample action, two concurrent instances, and icon removal on quit. Windows version/build and exact observed steps were not supplied.
-- [ ] 0.5 Prototype target capture, clipboard snapshot/write, focus restoration, and paste into Notepad, a browser text field, and a terminal. Record elevated-app limitations and clipboard restoration results.
+- [x] 0.5 Prototype target capture, clipboard snapshot/write, focus restoration, and paste into Notepad, a browser text field, and a terminal. Record elevated-app limitations and clipboard restoration results.
+
+  Windows verification (2026-12-11): The user confirmed completing manual validation for the requested Notepad, browser text field, terminal, clipboard restoration, and elevated-target cases. Per-case outcomes, Windows version/build, and exact steps were not supplied.
 - [ ] 0.6 Prototype explicit selected-text capture using a copy request; detect timeout/stale clipboard and verify cancel/overwrite behavior.
 - [ ] 0.7 Measure idle/private memory, popup-visible memory, process-tree memory if helpers exist, p95 shortcut-to-popup latency, idle CPU, and executable size. Record hardware, OS, build flags, method, and results against SPEC.md targets.
 - [ ] 0.8 Decide GOUI/adapter feasibility. If a required behavior fails or targets are missed, record evidence and revise SPEC/ARCHITECTURE before proceeding.
