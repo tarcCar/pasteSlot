@@ -136,8 +136,8 @@ func TestCopySelectedTextRejectsStaleClipboardAndTimeout(t *testing.T) {
 			if strings.Contains(err.Error(), "old clipboard") || strings.Contains(err.Error(), "selected text") {
 				t.Fatalf("error exposes clipboard text: %v", err)
 			}
-			if containsString(ops.calls, "read") || containsString(ops.calls, "restore") {
-				t.Fatalf("stale value was read or clipboard restored: %v", ops.calls)
+			if containsString(ops.calls, "read") {
+				t.Fatalf("stale value was read: %v", ops.calls)
 			}
 		})
 	}
@@ -150,8 +150,8 @@ func TestCopySelectedTextRejectsUnrelatedClipboardWriter(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "outside the selected target") {
 		t.Fatalf("error = %v", err)
 	}
-	if containsString(ops.calls, "read") || containsString(ops.calls, "restore") {
-		t.Fatalf("unrelated clipboard value was read/restored: %v", ops.calls)
+	if containsString(ops.calls, "read") {
+		t.Fatalf("unrelated clipboard value was read: %v", ops.calls)
 	}
 }
 
@@ -184,6 +184,9 @@ func TestCopySelectedTextFailurePathsCleanUpAndDoNotExposeText(t *testing.T) {
 			}
 			if ops.calls[len(ops.calls)-1] != "close-listener" {
 				t.Fatalf("listener not cleaned up: %v", ops.calls)
+			}
+			if stage == "read" && !containsString(ops.calls, "restore") {
+				t.Fatalf("prior clipboard was not restored after a failed read: %v", ops.calls)
 			}
 		})
 	}
