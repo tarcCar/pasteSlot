@@ -49,7 +49,7 @@ func CopySelectedText(target uintptr) (string, error) {
 	return copySelectedText(&nativeCopyCaptureOps{}, target, defaultCopyWait)
 }
 
-func copySelectedText(ops copyCaptureOps, target uintptr, timeout time.Duration) (captured string, resultErr error) {
+func copySelectedText(ops copyCaptureOps, target uintptr, timeout time.Duration) (string, error) {
 	if target == 0 {
 		return "", errors.New("copy target is no longer available")
 	}
@@ -84,15 +84,16 @@ func copySelectedText(ops copyCaptureOps, target uintptr, timeout time.Duration)
 	if ownerPID := ops.clipboardOwnerProcessID(); ownerPID == 0 || ownerPID != targetPID {
 		return "", errors.New("clipboard changed outside the selected target; no text was saved")
 	}
-	defer func() {
-		if err := ops.restoreClipboard(owner, previous, previousPresent); err != nil {
-			captured = ""
-			resultErr = errors.Join(resultErr, fmt.Errorf("restore prior clipboard contents: %w", err))
-		}
-	}()
-	captured, err = ops.readClipboard(owner)
-	if err != nil {
-		return "", fmt.Errorf("read freshly copied text: %w", err)
+	captured, readErr := ops.readClipboard(owner)
+	restoreErr := ops.restoreClipboard(owner, previous, previousPresent)
+	if readErr != nil && restoreErr != nil {
+		return "", errors.Join(fmt.Errorf("read freshly copied text: %w", readErr), fmt.Errorf("restore prior clipboard contents: %w", restoreErr))
+	}
+	if readErr != nil {
+		return "", fmt.Errorf("read freshly copied text: %w", readErr)
+	}
+	if restoreErr != nil {
+		return "", fmt.Errorf("text was captured, but prior clipboard contents could not be restored: %w", restoreErr)
 	}
 	if captured == "" {
 		return "", errors.New("copy produced no selected text")
