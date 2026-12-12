@@ -56,23 +56,11 @@ Avoid package splitting beyond useful ownership boundaries. Keep OS build constr
 
 ## 5. Core model
 
-```go
-type Slot struct {
-    ID      string `json:"id"`
-    Name    string `json:"name"`
-    QuickKey string `json:"quickKey,omitempty"`
-    Text    string `json:"text"`
-}
+`internal/config` defines the platform-independent version 1 JSON contract. Its `Config` contains `Version`, `Slots`, `Shortcuts`, and `Settings`. A `Slot` stores stable `ID`, editable `Name`, plain-text `Text`, and `QuickKey`. `Shortcuts` groups paste/save `Shortcut` values, each with portable modifier names and a symbolic key name; persisted values do not contain OS virtual-key codes. `Settings` stores overwrite confirmation, theme (`system`, `light`, or `dark`), and start-on-login preference. The JSON field names and a representative fragment are specified in `docs/SPEC.md`.
 
-type Config struct {
-    Version   int      `json:"version"`
-    Settings  Settings `json:"settings"`
-    Shortcuts Shortcuts `json:"shortcuts"`
-    Slots     []Slot   `json:"slots"`
-}
-```
+`config.Defaults()` returns schema version 1 with ten empty slots named `Slot 1` through `Slot 10`, IDs `slot-1` through `slot-10`, and quick keys `1` through `9`, then `0`. The default global shortcuts are Ctrl+Shift+V and Ctrl+Shift+C. Preferences default to overwrite confirmation enabled, system theme, and start on login disabled. These are data defaults only; they do not establish that a platform supports applying a preference.
 
-Types are illustrative; settle exact fields with validation and migration needs before implementation. Slot IDs are stable and independent of array position. Do not keep redundant fields unless their relationship is validated.
+This package currently supplies the model and defaults. Config path resolution, parsing, validation, migration, recovery, and persistence are separate Phase 1 tasks; do not infer that those behaviors exist from the model types.
 
 ## 6. Platform boundary
 
