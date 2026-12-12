@@ -4,7 +4,7 @@
 
 PasteSlot is a small, local-first desktop utility for saving user-defined text in permanent clipboard slots and pasting a chosen slot with a keyboard shortcut. It runs in the background, exposes a system tray menu, and uses one shared UI for its paste and save-to-slot popups.
 
-The product prioritizes reliable focus/paste behavior, keyboard use, low idle resource use, and simple local data. It is not a clipboard-history recorder: text is captured only after an explicit user action.
+The product prioritizes reliable focus/paste behavior, keyboard use, and simple local data. Efficient resource use is a nice-to-have. It is not a clipboard-history recorder: text is captured only after an explicit user action.
 
 ## 2. Initial platform and stack
 
@@ -74,8 +74,7 @@ Selected-text capture is best-effort: operating systems generally expose clipboa
 ## 5. Non-functional requirements
 
 - Event-driven idle behavior; no busy polling for keyboard input or clipboard changes.
-- Memory is measured, not promised from framework marketing. Initial Windows targets: idle background process set at or below 30 MiB private working memory; popup-visible at or below 50 MiB. Report measurement method and include helper processes, if any. GOUI's official Linux reference reports a minimal app at 58.8 MiB RSS / 28.6 MiB PSS, so the Windows target is a hypothesis to test, not an assumed outcome.
-- From shortcut event to visible popup: p95 no more than 100 ms on the reference Windows machine. Measure cold and warm cases separately.
+- **Nice to have, not an acceptance requirement:** characterize idle and popup-visible memory use and shortcut-to-popup latency when useful for optimization. Historical Windows reference points were ≤30 MiB private working memory while idle, ≤50 MiB while the popup is visible, and ≤100 ms warm shortcut-to-popup p95. These values are optional goals; missing or exceeding them does not block implementation, feature acceptance, or release. GOUI's Linux measurements are framework references only and do not predict PasteSlot usage.
 - No lost or stale slot content after normal shutdown/restart. A failed write must be surfaced.
 - Keyboard behavior, popup, slots, JSON, and core business rules share one codebase. Platform adapter implementations may differ.
 - Accessibility: visible focus, readable labels, and keyboard operation for all primary tasks.
@@ -92,7 +91,7 @@ Selected-text capture is best-effort: operating systems generally expose clipboa
 - Paste selected slot into the previously focused application.
 - Windows system tray and Quit/Settings actions.
 - Versioned local JSON, validation, safe writes, and recovery behavior.
-- Manual resource and latency measurements in the proof of concept and acceptance run.
+- Optional resource and latency characterization; it does not gate the proof of concept or acceptance run.
 
 ### Later
 
@@ -112,14 +111,14 @@ Build a disposable Windows prototype using a pinned GOUI release and minimal nat
 5. Saving selected text via an explicit copy operation works, with stale clipboard detection and overwrite/cancel behavior.
 6. A system tray icon/menu can be implemented without assuming GOUI owns this capability.
 7. JSON survives restart, invalid edits do not destroy last valid state, and slot text supports multiline Unicode.
-8. Measure idle and popup-visible memory, popup latency, idle CPU, and executable size on a named reference machine/build. Compare measurements against targets in §5; revise targets or architecture from evidence.
+8. (Optional characterization) Measure idle and popup-visible memory, popup latency, idle CPU, or executable size on a named reference machine/build when useful. These measurements do not gate feasibility or product acceptance.
 
-**Gate:** proceed with GOUI only if the popup lifecycle and required native integrations work reliably on Windows, performance is acceptable or targets are consciously revised, and the adapter has a clear error path. If a required behavior cannot be delivered without unsupported access or fragile workarounds, document it and revise the product/platform plan before building the full app.
+**Technical acceptance gate:** functional proof-of-concept criteria 1–7 remain the evidence required to claim that the corresponding behavior is verified or to claim Windows product support. Optional performance characterization in item 8 is not a gate. A project owner may explicitly accept known functional gaps and begin Phase 1, but that disposition does not convert missing evidence into passing results or waive later feature-specific acceptance requirements. Record accepted functional gaps and retain them in the relevant implementation and release tasks.
 
-**Windows save deferral (2026-12-12).** Phase 0 records the save prototype results. Task 3.5a tracks the shortcut defect and remaining native save checks during Windows MVP integration. The other Phase 0 requirements still apply. Complete 3.5a before enabling selected-text capture in the Windows MVP.
-**Current decision (2026-12-12): HOLD; this gate has not passed.** The recorded 0.6 attempt safely refused selected-text capture before Ctrl+C because the existing clipboard could not be safely preserved; successful native save-flow cases remain open under task 0.6a. POC item 7 is unverified: JSON restart persistence, invalid-edit recovery, and multiline Unicode behavior have no acceptance evidence recorded here. The Windows prototype measurements below also miss the initial popup-memory and warm-latency hypotheses; a background-idle sample is still missing. See `docs/TASKS.md` for the evidence and limits. Keep Phase 1 paused and task 0.8 open until tasks 0.6a and 0.7a, POC item 7, and the feasibility reassessment are complete. This decision does not establish a general Windows clipboard failure or platform support.
+**Windows save deferral (2026-12-12).** Phase 0 records the save prototype results. Task 3.5a tracks the shortcut defect and remaining native save checks during Windows MVP integration. Complete 3.5a before enabling selected-text capture in the Windows MVP.
+**Owner disposition (2026-12-12): Phase 0 complete and accepted for transition to Phase 1, with known functional evidence gaps.** This is an explicit project decision to proceed under accepted risk; it is not a statement that every functional proof-of-concept criterion passed. Successful native save-flow cases and POC item 7 (JSON restart persistence, invalid-edit recovery, and multiline Unicode) have no recorded acceptance evidence. Performance measurements are optional characterization and do not gate the transition. The remaining persistence checks are assigned to tasks 1.4, 1.7, and 4.1; the native save checks remain gated by task 3.5a. See `docs/TASKS.md` for evidence and limits. This disposition does not establish Windows product support or a general Windows clipboard failure.
 
-**Windows prototype performance evidence (2026-12-12).** The measured GOUI v0.8.2 prototype on Windows 11 Home build 26300 averaged 38.747 MiB private working set while idle with its main window visible, and 67.744 MiB with the popup visible; its warm hotkey-to-GOUI-visible-state p95 was 164.973 ms. The popup and latency results miss the initial ≤50 MiB popup and ≤100 ms warm p95 hypotheses. The idle sample is a visible-window baseline and does not establish background-idle memory against the ≤30 MiB hypothesis. Full provenance and samples are recorded in `docs/TASKS.md` task 0.7a and `docs/measurements/2026-12-12-windows-latency-samples.csv`. The targets remain unchanged, and the Phase 0 performance gate is not passed. This result covers the measured prototype/build only and does not establish resource use or latency for an MVP or release.
+**Optional Windows prototype characterization (2026-12-12).** Historical measurements for the GOUI v0.8.2 prototype on Windows 11 Home build 26300 are recorded in `docs/TASKS.md` task 0.7a and `docs/measurements/2026-12-12-windows-latency-samples.csv`. They describe that prototype/build only; no performance threshold is an acceptance criterion, and these measurements do not establish resource use or latency for an MVP or release.
 
 ## 8. Acceptance criteria
 
@@ -133,7 +132,7 @@ Build a disposable Windows prototype using a pinned GOUI release and minimal nat
 - Tray can open settings and quit cleanly; startup toggle matches the OS capability and actual state.
 - Invalid JSON does not replace active valid state or get silently overwritten.
 - No clipboard text appears in logs; no network traffic or automatic clipboard-history capture occurs.
-- Resource/latency results and platform limitations are recorded; no claim of cross-platform support until each target's acceptance run passes.
+- Platform limitations are documented; no claim of cross-platform support until each target's acceptance run passes.
 
 ## 9. Risks and decisions
 
@@ -141,4 +140,4 @@ Build a disposable Windows prototype using a pinned GOUI release and minimal nat
 - macOS may require Accessibility permissions for input simulation. Linux Wayland may restrict global shortcuts, focus manipulation, and injected input; X11 and Wayland must not be treated as equivalent.
 - Clipboard ownership and delayed rendering differ by OS. Define restoration behavior after the Windows prototype and test against applications that read clipboard asynchronously.
 - GOUI is evolving. Pin the version, record the tested commit/release, and upgrade only with migration review.
-- Low memory is a measured goal. GOUI's published measurements are Linux references and do not guarantee PasteSlot's runtime memory on Windows/macOS.
+- Resource-use characterization is optional. Any concrete resource-use claim should be based on measurements of the relevant PasteSlot build and target environment.

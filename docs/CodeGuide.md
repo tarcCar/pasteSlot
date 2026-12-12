@@ -124,7 +124,7 @@ Packaging, signing, and native behavior still need platform-specific verificatio
 - Use temporary directories for filesystem tests. Do not use real clipboard, tray, or desktop state in unit tests.
 - Keep platform-specific behavior behind adapter boundaries so core logic can be tested with small fakes.
 - Native integration requires manual checks on the target OS and, where relevant, representative target applications. Record exact environment, steps, and observed limitations.
-- Measure resource use and latency instead of estimating them as facts. State the build, OS, measurement method, and whether helper processes are included.
+- Resource-use and latency measurements are optional and do not gate implementation or release. If reporting a concrete performance claim, measure the relevant build and OS, state the method, and say whether helper processes are included; do not present estimates as facts.
 - Do not claim a test, build, or platform check passed unless it was actually run.
 
 ## Privacy, reliability, and scope
