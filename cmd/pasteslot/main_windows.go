@@ -13,6 +13,7 @@ import (
 	"github.com/golang-gui/goui/gui"
 	"github.com/golang-gui/goui/ui"
 	"pasteslot/internal/buildinfo"
+	"pasteslot/internal/config"
 	"pasteslot/internal/persistence"
 	platform "pasteslot/internal/platform/windows"
 )
@@ -58,9 +59,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	initialConfig, firstRun, err := persistence.DefaultsIfMissing(configPath)
-	if err != nil {
-		return err
+	initialConfig, firstRun, loadErr := persistence.LoadConfig(configPath)
+	loadStatus := "Configuration parsed and validated; the popup still uses prototype sample slots."
+	if loadErr != nil {
+		// Keep the invalid source available for recovery. Defaults are used only
+		// for this prototype session and are never written over the file here.
+		initialConfig = config.Defaults()
+		firstRun = false
+		loadStatus = "Configuration could not be loaded; using defaults for this session. " + loadErr.Error()
 	}
 
 	pasteBinding, err := platform.ParseBinding(*pasteChord)
@@ -83,10 +89,9 @@ func run() error {
 
 	startup := []string{fmt.Sprintf("Configuration path: %s", configPath)}
 	if firstRun {
-		startup = append(startup, fmt.Sprintf("First-run defaults ready (%d slots); configuration loading and saving are not implemented yet.", len(initialConfig.Slots)))
-	} else {
-		startup = append(startup, "A configuration file exists; loading will be available in a later task.")
+		loadStatus = fmt.Sprintf("First-run defaults ready (%d slots); saving is not implemented yet.", len(initialConfig.Slots))
 	}
+	startup = append(startup, loadStatus)
 	if err := hotkeys.Rebind(platform.Paste, pasteBinding); err != nil {
 		startup = append(startup, "Paste shortcut unavailable: "+err.Error())
 	} else {
