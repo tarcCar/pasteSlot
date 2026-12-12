@@ -12,6 +12,7 @@ import (
 
 	"github.com/golang-gui/goui/gui"
 	"github.com/golang-gui/goui/ui"
+	"pasteslot/internal/buildinfo"
 	platform "pasteslot/internal/platform/windows"
 )
 
@@ -45,9 +46,13 @@ func main() {
 }
 
 func run() error {
+	showVersion := flag.Bool("version", false, "show build metadata and exit")
 	pasteChord := flag.String("paste-hotkey", "CTRL+SHIFT+V", "global shortcut for the paste sample")
 	saveChord := flag.String("save-hotkey", "CTRL+SHIFT+C", "global shortcut for the save sample")
 	flag.Parse()
+	if *showVersion {
+		return showBuildInfo(platform.ShowMessageBox)
+	}
 
 	pasteBinding, err := platform.ParseBinding(*pasteChord)
 	if err != nil {
@@ -153,6 +158,13 @@ func run() error {
 				ui.Label("").BindText(&lastAction),
 			).Padding(20).Spacing(16))
 	})
+}
+
+func showBuildInfo(display func(title, message string) error) error {
+	if display == nil {
+		return errors.New("build information display is unavailable")
+	}
+	return display("PasteSlot build information", buildinfo.Summary())
 }
 
 func actionLabel(action platform.Action) string {
