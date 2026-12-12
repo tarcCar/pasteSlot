@@ -35,10 +35,10 @@ Tasks are ordered by dependency. Each implementation task should include focused
 
 ## Phase 1 — Shared core and configuration
 
-- [ ] 1.1 Create Go module, package layout, pinned GOUI dependency, build metadata, and Windows-only initial entry point.
-- [ ] 1.2 Define slot, settings, shortcut, and versioned config types with stable IDs and documented defaults.
-- [ ] 1.3 Implement config path resolution for Windows and first-run defaults.
-- [ ] 1.4 Implement JSON load, strict validation, known-version migration, and invalid-file recovery behavior; verify that invalid edits preserve the source file and last valid state.
+- [x] 1.1 Create Go module, package layout, pinned GOUI dependency, build metadata, and Windows-only initial entry point. Completed in merged PR #16.
+- [x] 1.2 Define slot, settings, shortcut, and versioned config types with stable IDs and documented defaults. Implemented in `internal/config`; schema version 1 and defaults are documented in `docs/SPEC.md` and `docs/ARCHITECTURE.md`. Merged in PR #17.
+- [x] 1.3 Implement config path resolution for Windows and first-run defaults. Merged in PR #18. Windows/amd64 verification (Go 1.26.5): `go test ./internal/persistence ./internal/config` and the `CGO_ENABLED=0` Windows build passed; changed-file `gofmt -d` and `git diff --check` passed. Defaults remain in memory; JSON loading and durable writes are tasks 1.4 and 1.5. No ACL or Windows support claim is made.
+- [x] 1.4 Implement JSON load, strict validation, known-version migration, and invalid-file recovery behavior; verify that invalid edits preserve the source file and last valid state. Merged in PR #19. Version 1 is the first persisted schema; the loader rejects unsupported versions without inventing a legacy conversion. Invalid files remain unchanged, and failed reloads retain the active config. Verification passed: `go test -count=1 ./...`; Windows/amd64 CGO-disabled build; changed-file `gofmt -d`; and `git diff --check`.
 - [ ] 1.5 Implement atomic serialized JSON writes and error reporting.
 - [ ] 1.6 Implement slot use cases: create/update, quick-key uniqueness, empty-slot handling, and overwrite policy.
 - [ ] 1.7 Add unit tests for defaults, malformed/unknown config, Unicode/multiline round-tripping, duplicate keys/IDs, migrations, and write failures. This also closes the deferred POC item 7 checks with restart/recovery coverage from tasks 1.4 and 4.1.
