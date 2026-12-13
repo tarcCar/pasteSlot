@@ -116,8 +116,8 @@ Prefer context cancellation, bounded waits, and explicit errors. Do not block th
 - Load with a strict schema/version check. Migrate known older versions explicitly; reject unknown future versions safely.
 - Validate unique slot IDs, unique non-empty quick keys, and non-conflicting shortcuts before activating a config.
 - Version 1 is the initial persisted schema. The shared loader accepts v1 and rejects unsupported versions; no legacy conversion is defined until an earlier persisted format exists. Loading is read-only, and callers replace active config only after the complete candidate validates.
-- Save to a temporary file in the same directory, flush and close, then atomically replace where supported. Preserve a backup or invalid input when recovery is needed.
-- Serialize writes so concurrent UI edits cannot overwrite newer data. UI settings reload/edit conflict behavior should be explicit.
+- `internal/persistence.SaveConfig` validates the complete config, writes it to a restrictive same-directory temporary file, syncs and closes it, then replaces the destination; replacement atomicity follows the platform filesystem semantics. Failures preserve the previous destination and are returned without config text.
+- Saves to the same path are serialized within the process. Cross-process locking is not provided; UI settings reload/edit conflict behavior should be explicit.
 - MVP reads external JSON edits on next launch; no watcher is required.
 
 ## 9. UI composition
