@@ -22,7 +22,7 @@ var (
 	ErrInvalidConfig = errors.New("slot operation: invalid configuration")
 	ErrSlotNotFound  = errors.New("slot operation: slot not found")
 	ErrSlotEmpty     = errors.New("slot operation: slot is empty")
-	ErrInvalidSlot   = errors.New("slot operation: slot ID, name, and quick key are required")
+	ErrInvalidSlot   = errors.New("slot operation: slot name and quick key are required")
 	ErrDuplicateKey  = errors.New("slot operation: quick key already exists")
 )
 

@@ -43,6 +43,24 @@ func TestCreateRejectsConflictingQuickKeyCaseInsensitively(t *testing.T) {
 	}
 }
 
+func TestCreateInvalidFieldsReportCallerSuppliedRequirements(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		quickKey string
+	}{
+		{name: " ", quickKey: "a"},
+		{name: "Name", quickKey: ""},
+	} {
+		_, _, err := Create(config.Defaults(), test.name, "text", test.quickKey)
+		if !errors.Is(err, ErrInvalidSlot) {
+			t.Fatalf("Create(%q, %q) error = %v, want ErrInvalidSlot", test.name, test.quickKey, err)
+		}
+		if got, want := err.Error(), "slot operation: slot name and quick key are required"; got != want {
+			t.Errorf("error = %q, want %q", got, want)
+		}
+	}
+}
+
 func TestUpdatePreservesIDAndPositionAndRejectsConflictsWithoutMutation(t *testing.T) {
 	cfg := config.Defaults()
 	before := cloneConfig(cfg)
