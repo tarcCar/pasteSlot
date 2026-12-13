@@ -42,7 +42,7 @@ Selected-text capture is best-effort: operating systems generally expose clipboa
 
 ### Slots and persistence
 
-- Support a documented initial set of ten quick slots (`1`–`9`, `0`), with stable IDs, editable names, text, and configurable quick keys. The data model should not make ten a permanent architectural limit.
+- Support a documented initial set of ten quick slots (`1`–`9`, `0`), with stable IDs, editable names, text, and configurable quick keys. A quick key is exactly one ASCII letter (`A`–`Z`, case-insensitive) or digit (`0`–`9`); other values are invalid configuration and are preserved for recovery by the existing invalid-file behavior. The data model should not make ten a permanent architectural limit.
 - Version 1 uses a top-level `version`, `slots`, `shortcuts`, and `settings` object. Each slot has `id`, `name`, `text`, and `quick_key`; shortcut chords have portable `modifiers` and symbolic `key` fields. Modifier names are lowercase and ordered `ctrl`, `alt`, `shift`, `meta`; they are not OS key codes.
 - First-run defaults are ten empty slots named `Slot 1` through `Slot 10`, with stable IDs `slot-1` through `slot-10` and quick keys `1` through `9`, then `0`. The paste and save shortcuts default to Ctrl+Shift+V and Ctrl+Shift+C. Settings default to overwrite confirmation on, system theme, and start on login off. Theme values are `system`, `light`, or `dark`; a saved preference does not imply that every platform can apply it.
 - Persist slots and settings locally in one versioned JSON configuration file. Use atomic replacement (temporary file, flush/close, rename where supported) to reduce corruption risk.

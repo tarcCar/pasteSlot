@@ -25,6 +25,32 @@ func TestDecodeJSONAcceptsVersionOneAndPreservesText(t *testing.T) {
 	}
 }
 
+func TestValidateAndDecodeAcceptEveryASCIILetterAndDigitQuickKey(t *testing.T) {
+	keys := make([]string, 0, 62)
+	for key := byte('0'); key <= '9'; key++ {
+		keys = append(keys, string(key))
+	}
+	for key := byte('A'); key <= 'Z'; key++ {
+		keys = append(keys, string(key), strings.ToLower(string(key)))
+	}
+	for _, key := range keys {
+		t.Run(key, func(t *testing.T) {
+			candidate := Defaults()
+			candidate.Slots = []Slot{{ID: "slot", Name: "Slot", QuickKey: key}}
+			if err := candidate.Validate(); err != nil {
+				t.Fatalf("Validate() rejected supported quick key %q: %v", key, err)
+			}
+			data, err := json.Marshal(candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodeJSON(data); err != nil {
+				t.Fatalf("DecodeJSON() rejected supported quick key %q: %v", key, err)
+			}
+		})
+	}
+}
+
 func TestDecodeJSONRejectsDuplicateSlotIDsAndQuickKeys(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -68,6 +94,15 @@ func TestDecodeJSONRejectsDuplicateSlotIDsAndQuickKeys(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsCaseInsensitiveQuickKeyCollision(t *testing.T) {
+	candidate := Defaults()
+	candidate.Slots[0].QuickKey = "A"
+	candidate.Slots[1].QuickKey = "a"
+	if err := candidate.Validate(); err == nil || !strings.Contains(err.Error(), "duplicate quick key") {
+		t.Fatalf("Validate() error = %v, want case-insensitive duplicate quick key", err)
+	}
+}
+
 func TestDecodeJSONRejectsMalformedDocuments(t *testing.T) {
 	base := `{"version":1,"slots":[{"id":"slot-1","name":"Slot 1","text":"","quick_key":"1"}],"shortcuts":{"paste":{"modifiers":["ctrl","shift"],"key":"V"},"save":{"modifiers":["ctrl","shift"],"key":"C"}},"settings":{"confirm_overwrite":true,"theme":"system","start_on_login":false}}`
 	tests := []struct {
@@ -105,6 +140,11 @@ func TestValidateRejectsInvalidSlotAndShortcutInvariants(t *testing.T) {
 		{"empty ID", func(c *Config) { c.Slots[0].ID = " " }, "empty ID"},
 		{"duplicate ID", func(c *Config) { c.Slots[1].ID = c.Slots[0].ID }, "duplicate ID"},
 		{"empty quick key", func(c *Config) { c.Slots[0].QuickKey = "" }, "empty quick key"},
+		{"multi-character quick key", func(c *Config) { c.Slots[0].QuickKey = "F1" }, "invalid quick key"},
+		{"two-letter quick key", func(c *Config) { c.Slots[0].QuickKey = "ab" }, "invalid quick key"},
+		{"punctuation quick key", func(c *Config) { c.Slots[0].QuickKey = "!" }, "invalid quick key"},
+		{"non-ASCII quick key", func(c *Config) { c.Slots[0].QuickKey = "é" }, "invalid quick key"},
+		{"surrounding whitespace quick key", func(c *Config) { c.Slots[0].QuickKey = " 1" }, "invalid quick key"},
 		{"duplicate quick key", func(c *Config) { c.Slots[1].QuickKey = "1" }, "duplicate quick key"},
 		{"empty name", func(c *Config) { c.Slots[0].Name = " " }, "empty name"},
 		{"missing modifiers", func(c *Config) { c.Shortcuts.Paste.Modifiers = nil }, "modifiers"},

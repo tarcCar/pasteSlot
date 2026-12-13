@@ -108,7 +108,7 @@ Prefer context cancellation, bounded waits, and explicit errors. Do not block th
 
 - Resolve the platform-specific user config directory using documented OS conventions; filenames and permissions are adapter/path concerns.
 - Load with a strict schema/version check. Migrate known older versions explicitly; reject unknown future versions safely.
-- Validate unique slot IDs, unique non-empty quick keys, and non-conflicting shortcuts before activating a config.
+- Validate unique slot IDs, unique one-character ASCII alphanumeric quick keys (letters are case-insensitive), and non-conflicting shortcuts before activating a config. Unsupported quick-key values invalidate the config and follow the existing recovery behavior.
 - Version 1 is the initial persisted schema. The shared loader accepts v1 and rejects unsupported versions; no legacy conversion is defined until an earlier persisted format exists. Loading is read-only, and callers replace active config only after the complete candidate validates.
 - `internal/persistence.SaveConfig` validates the complete config, writes it to a restrictive same-directory temporary file, syncs and closes it, then replaces the destination; replacement atomicity follows the platform filesystem semantics. Failures preserve the previous destination and are returned without config text.
 - Saves to the same path are serialized within the process. Cross-process locking is not provided; UI settings reload/edit conflict behavior should be explicit.

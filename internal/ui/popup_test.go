@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/golang-gui/goui/ui"
@@ -86,19 +87,46 @@ func TestQuickKeyMapsOnlySupportedSingleCharacters(t *testing.T) {
 			t.Errorf("quickKeyToUIKey(%q) = (%v, %t), want (%v, true)", test.key, got, ok, test.want)
 		}
 	}
-	for _, key := range []string{"", "F1", "ab", "é", " "} {
-		if got, ok := quickKeyToUIKey(key); ok || got != ui.KeyUnknown {
-			t.Errorf("quickKeyToUIKey(%q) = (%v, %t), want (unknown, false)", key, got, ok)
+}
+
+func TestEveryConfigValidQuickKeyHasOneUIBinding(t *testing.T) {
+	keys := make([]string, 0, 62)
+	for key := byte('0'); key <= '9'; key++ {
+		keys = append(keys, string(key))
+	}
+	for key := byte('A'); key <= 'Z'; key++ {
+		keys = append(keys, string(key), strings.ToLower(string(key)))
+	}
+	for _, key := range keys {
+		candidate := config.Defaults()
+		candidate.Slots = []config.Slot{{ID: "slot", Name: "Slot", QuickKey: key}}
+		if err := candidate.Validate(); err != nil {
+			t.Fatalf("config rejected supported quick key %q: %v", key, err)
+		}
+		mapped, ok := quickKeyToUIKey(key)
+		bindings := quickKeyBindings(candidate.Slots)
+		if !ok || len(bindings) != 1 || bindings[0].key != mapped || bindings[0].index != 0 {
+			t.Errorf("config-valid key %q maps to %v/%t and bindings %#v", key, mapped, ok, bindings)
 		}
 	}
 }
 
-func TestQuickKeyBindingsOmitMissingUnsupportedAndDuplicateKeys(t *testing.T) {
+func TestUnsupportedQuickKeyIsRejectedBeforePopupBinding(t *testing.T) {
+	candidate := config.Defaults()
+	candidate.Slots[0].QuickKey = "F1"
+	if err := candidate.Validate(); err == nil || !strings.Contains(err.Error(), "invalid quick key") {
+		t.Fatalf("config validation error = %v, want unsupported quick-key error", err)
+	}
+	if _, ok := quickKeyToUIKey("F1"); ok {
+		t.Fatal("unsupported quick key unexpectedly maps to a GOUI key")
+	}
+}
+
+func TestQuickKeyBindingsOmitDuplicateDirectInput(t *testing.T) {
 	slots := []config.Slot{
 		{ID: "one", QuickKey: "1"},
 		{ID: "two", QuickKey: "2"},
 		{ID: "duplicate", QuickKey: "1"},
-		{ID: "unsupported", QuickKey: "F1"},
 	}
 	bindings := quickKeyBindings(slots)
 	if len(bindings) != 1 || bindings[0].key != ui.Key2 || bindings[0].index != 1 {
