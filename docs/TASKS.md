@@ -45,7 +45,7 @@ Tasks are ordered by dependency. Each implementation task should include focused
 
 ## Phase 2 — App coordination and UI
 
-- [ ] 2.1 Define typed app actions/events and a coordinator that owns popup mode, selection, transient captured text, and operation status.
+- [x] 2.1 Define typed app actions/events and a coordinator that owns popup mode, selection, transient captured text, and operation status. `internal/app` provides typed actions/results, explicit paste/save phases, content-free status/error codes, defensive configuration snapshots, and paste/save effects with operation IDs; completion must match the active effect before a save candidate is installed. Tests cover capture failure, cancellation, empty/missing slots, overwrite confirmation, duplicate/stale/invalid transitions, immutable config candidates, and content-free status. Verification passed: `go test ./internal/app -count=1`; `go test ./internal/app ./internal/slots ./internal/config -count=1`; `go test ./... -count=1`; `go list -deps ./internal/app` showed no GOUI or Windows platform dependency; `gofmt -d` on changed Go files; and `git diff --check`. No UI or native integration is included.
 - [ ] 2.2 Define narrow platform capability interfaces and result/error types based on POC evidence; include unsupported and permission/conflict states.
 - [ ] 2.3 Implement the shared GOUI popup in paste/save modes using APIs from the pinned version.
 - [ ] 2.4 Implement click, quick-key, arrow/Enter, Escape, empty-slot, and visible focus behavior.
