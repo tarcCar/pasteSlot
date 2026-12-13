@@ -25,6 +25,49 @@ func TestDecodeJSONAcceptsVersionOneAndPreservesText(t *testing.T) {
 	}
 }
 
+func TestDecodeJSONRejectsDuplicateSlotIDsAndQuickKeys(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*Config)
+		want   string
+	}{
+		{
+			name: "duplicate slot ID",
+			mutate: func(candidate *Config) {
+				candidate.Slots[1].ID = candidate.Slots[0].ID
+			},
+			want: "duplicate ID",
+		},
+		{
+			name: "duplicate quick key",
+			mutate: func(candidate *Config) {
+				candidate.Slots[1].QuickKey = candidate.Slots[0].QuickKey
+			},
+			want: "duplicate quick key",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := Defaults()
+			candidate.Slots[0].Text = "private slot text must not appear in errors"
+			test.mutate(&candidate)
+			data, err := json.Marshal(candidate)
+			if err != nil {
+				t.Fatalf("marshal invalid config: %v", err)
+			}
+
+			_, err = DecodeJSON(data)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("DecodeJSON() error = %v, want category %q", err, test.want)
+			}
+			if strings.Contains(err.Error(), "private slot text") {
+				t.Fatalf("DecodeJSON() error contains slot text: %v", err)
+			}
+		})
+	}
+}
+
 func TestDecodeJSONRejectsMalformedDocuments(t *testing.T) {
 	base := `{"version":1,"slots":[{"id":"slot-1","name":"Slot 1","text":"","quick_key":"1"}],"shortcuts":{"paste":{"modifiers":["ctrl","shift"],"key":"V"},"save":{"modifiers":["ctrl","shift"],"key":"C"}},"settings":{"confirm_overwrite":true,"theme":"system","start_on_login":false}}`
 	tests := []struct {
