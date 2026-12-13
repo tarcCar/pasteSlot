@@ -232,6 +232,9 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(slot.QuickKey) != slot.QuickKey {
 			return fmt.Errorf("slot %d has an invalid quick key", i+1)
 		}
+		if !validQuickKey(slot.QuickKey) {
+			return fmt.Errorf("slot %d has an invalid quick key; use one ASCII letter or digit", i+1)
+		}
 		if _, exists := quickKeys[key]; exists {
 			return fmt.Errorf("slot %d has a duplicate quick key", i+1)
 		}
@@ -252,6 +255,14 @@ func (c Config) Validate() error {
 		return errors.New("settings theme is invalid")
 	}
 	return nil
+}
+
+func validQuickKey(key string) bool {
+	if len(key) != 1 {
+		return false
+	}
+	character := key[0]
+	return character >= 'A' && character <= 'Z' || character >= 'a' && character <= 'z' || character >= '0' && character <= '9'
 }
 
 func validateShortcut(name string, shortcut Shortcut) error {
