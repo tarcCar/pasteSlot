@@ -258,7 +258,7 @@ func (c *Coordinator) Dispatch(action Action) Transition {
 		candidateCopy := cloneConfig(candidate)
 		c.pendingSave = &candidateCopy
 	case Cancel:
-		if next.Phase == PhaseIdle {
+		if next.Phase == PhaseIdle || next.Phase == PhaseOperating {
 			err = ErrInvalidAction
 			break
 		}

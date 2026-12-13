@@ -34,6 +34,10 @@ func TestPasteWorkflowAndEmptySlot(t *testing.T) {
 	if paste.State.Phase != PhaseOperating {
 		t.Fatalf("phase = %q", paste.State.Phase)
 	}
+	cancelInFlight := c.Dispatch(Cancel{})
+	if cancelInFlight.Err != ErrInvalidAction || cancelInFlight.State.Phase != PhaseOperating {
+		t.Fatalf("in-flight cancel: %+v", cancelInFlight)
+	}
 	if got := c.Dispatch(OperationCompleted{Succeeded: true}); got.Err != nil || got.State.Phase != PhaseIdle || got.State.Status.Code != StatusCompleted {
 		t.Fatalf("complete: %+v", got)
 	}
