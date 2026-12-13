@@ -3,6 +3,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/golang-gui/goui/ui"
 
@@ -10,32 +11,248 @@ import (
 	"pasteslot/internal/config"
 )
 
+const emptyPasteMessage = "Empty slots cannot be pasted. Choose a slot with saved text."
+
 // Popup builds the shared slot-selection view for paste and save workflows.
 // Slot text is intentionally omitted; the caller owns workflow state and acts
-// on the stable ID delivered by onSelect.
-func Popup(mode app.Mode, slots []config.Slot, onSelect func(slotID string)) (ui.View, error) {
+// on the stable ID delivered by onSelect. The optional cancel callback is
+// invoked by Escape and remains owned by the caller.
+func Popup(mode app.Mode, slots []config.Slot, onSelect func(slotID string), onCancel ...func()) (ui.View, error) {
 	title, instruction, err := popupCopy(mode)
 	if err != nil {
 		return nil, err
 	}
+	cancel := firstCallback(onCancel)
+	copySlots := append([]config.Slot(nil), slots...)
+	active := ui.MakeState(initialSelection(len(copySlots)))
+	focused := ui.MakeState(false)
 
-	rows := make([]ui.View, 0, len(slots)+2)
-	rows = append(rows, ui.Label(title), ui.Label(instruction))
-	for _, slot := range slots {
-		id := slot.ID
-		label := slot.Name
-		if slot.QuickKey != "" {
-			label = fmt.Sprintf("%s  [%s]", label, slot.QuickKey)
+	return ui.Build(func() ui.View {
+		activeIndex := active.Get()
+		isFocused := focused.Get()
+		rows := make([]ui.View, 0, len(copySlots)+3)
+		rows = append(rows, ui.Label(title), ui.Label(instruction))
+		if mode == app.ModePaste && hasEmptySlots(copySlots) {
+			rows = append(rows, ui.Label(emptyPasteMessage))
 		}
-		rows = append(rows, ui.Button(label).OnClick(selectionHandler(id, onSelect)))
-	}
-	return ui.VBox(rows...).Spacing(8).Padding(16), nil
+		for i, slot := range copySlots {
+			label := slotLabel(slot)
+			if i == activeIndex {
+				label = activeLabel(label, isFocused)
+			}
+			id := slot.ID
+			button := ui.Button(label).Focusable(false).OnClick(selectionHandlerFor(mode, copySlots, id, onSelect))
+			if mode == app.ModePaste && slot.Text == "" {
+				button.Enabled(false)
+			}
+			rows = append(rows, button)
+		}
+
+		bindings := make([]*ui.ShortcutView, 0, len(copySlots)+4)
+		bindings = append(bindings,
+			ui.Shortcut(ui.KeyArrowUp).OnActivate(func() { active.Update(func(i int) int { return moveSelection(i, -1, len(copySlots)) }) }),
+			ui.Shortcut(ui.KeyArrowDown).OnActivate(func() { active.Update(func(i int) int { return moveSelection(i, 1, len(copySlots)) }) }),
+			ui.Shortcut(ui.KeyEnter).OnActivate(func() { selectIndex(active.Peek(), copySlots, mode, onSelect) }),
+			ui.Shortcut(ui.KeyEscape).OnActivate(cancelHandler(cancel)),
+		)
+		for _, quickKey := range quickKeyBindings(copySlots) {
+			index := quickKey.index
+			bindings = append(bindings, ui.Shortcut(quickKey.key).OnActivate(func() {
+				selectIndex(index, copySlots, mode, onSelect)
+			}))
+		}
+		return ui.VBox(rows...).Spacing(8).Padding(16).Focusable(true).OnFocus(func(value bool) { focused.Set(value) }).Shortcuts(bindings...)
+	}), nil
 }
 
-func selectionHandler(slotID string, onSelect func(string)) func() {
+func firstCallback(callbacks []func()) func() {
+	if len(callbacks) == 0 {
+		return nil
+	}
+	return callbacks[0]
+}
+
+func activeLabel(label string, focused bool) string {
+	if focused {
+		return "▶ " + label
+	}
+	return "› " + label
+}
+
+func slotLabel(slot config.Slot) string {
+	if slot.QuickKey == "" {
+		return slot.Name
+	}
+	return fmt.Sprintf("%s  [%s]", slot.Name, slot.QuickKey)
+}
+
+func hasEmptySlots(slots []config.Slot) bool {
+	for _, slot := range slots {
+		if slot.Text == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func selectionHandlerFor(mode app.Mode, slots []config.Slot, slotID string, onSelect func(string)) func() {
 	return func() {
+		if mode == app.ModePaste && slotIsEmpty(slots, slotID) {
+			return
+		}
 		if onSelect != nil {
 			onSelect(slotID)
+		}
+	}
+}
+
+func slotIsEmpty(slots []config.Slot, slotID string) bool {
+	for _, slot := range slots {
+		if slot.ID == slotID {
+			return slot.Text == ""
+		}
+	}
+	return true
+}
+
+func selectIndex(index int, slots []config.Slot, mode app.Mode, onSelect func(string)) {
+	if index < 0 || index >= len(slots) {
+		return
+	}
+	selectionHandlerFor(mode, slots, slots[index].ID, onSelect)()
+}
+
+func initialSelection(count int) int {
+	if count == 0 {
+		return -1
+	}
+	return 0
+}
+
+func moveSelection(index, delta, count int) int {
+	if count <= 0 {
+		return -1
+	}
+	if index < 0 || index >= count {
+		return 0
+	}
+	index += delta
+	if index < 0 {
+		return 0
+	}
+	if index >= count {
+		return count - 1
+	}
+	return index
+}
+
+func quickKeyToUIKey(key string) (ui.Key, bool) {
+	key = strings.ToUpper(key)
+	switch key {
+	case "A":
+		return ui.KeyA, true
+	case "B":
+		return ui.KeyB, true
+	case "C":
+		return ui.KeyC, true
+	case "D":
+		return ui.KeyD, true
+	case "E":
+		return ui.KeyE, true
+	case "F":
+		return ui.KeyF, true
+	case "G":
+		return ui.KeyG, true
+	case "H":
+		return ui.KeyH, true
+	case "I":
+		return ui.KeyI, true
+	case "J":
+		return ui.KeyJ, true
+	case "K":
+		return ui.KeyK, true
+	case "L":
+		return ui.KeyL, true
+	case "M":
+		return ui.KeyM, true
+	case "N":
+		return ui.KeyN, true
+	case "O":
+		return ui.KeyO, true
+	case "P":
+		return ui.KeyP, true
+	case "Q":
+		return ui.KeyQ, true
+	case "R":
+		return ui.KeyR, true
+	case "S":
+		return ui.KeyS, true
+	case "T":
+		return ui.KeyT, true
+	case "U":
+		return ui.KeyU, true
+	case "V":
+		return ui.KeyV, true
+	case "W":
+		return ui.KeyW, true
+	case "X":
+		return ui.KeyX, true
+	case "Y":
+		return ui.KeyY, true
+	case "Z":
+		return ui.KeyZ, true
+	case "0":
+		return ui.Key0, true
+	case "1":
+		return ui.Key1, true
+	case "2":
+		return ui.Key2, true
+	case "3":
+		return ui.Key3, true
+	case "4":
+		return ui.Key4, true
+	case "5":
+		return ui.Key5, true
+	case "6":
+		return ui.Key6, true
+	case "7":
+		return ui.Key7, true
+	case "8":
+		return ui.Key8, true
+	case "9":
+		return ui.Key9, true
+	}
+	return ui.KeyUnknown, false
+}
+
+type quickKeyBinding struct {
+	key   ui.Key
+	index int
+}
+
+func quickKeyBindings(slots []config.Slot) []quickKeyBinding {
+	counts := make(map[ui.Key]int, len(slots))
+	keys := make([]ui.Key, len(slots))
+	valid := make([]bool, len(slots))
+	for i, slot := range slots {
+		keys[i], valid[i] = quickKeyToUIKey(slot.QuickKey)
+		if valid[i] {
+			counts[keys[i]]++
+		}
+	}
+	bindings := make([]quickKeyBinding, 0, len(counts))
+	for i, key := range keys {
+		if valid[i] && counts[key] == 1 {
+			bindings = append(bindings, quickKeyBinding{key: key, index: i})
+		}
+	}
+	return bindings
+}
+
+func cancelHandler(onCancel func()) func() {
+	return func() {
+		if onCancel != nil {
+			onCancel()
 		}
 	}
 }
