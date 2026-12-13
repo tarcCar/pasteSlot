@@ -38,7 +38,7 @@ func TestPasteWorkflowAndEmptySlot(t *testing.T) {
 	if cancelInFlight.Err != ErrInvalidAction || cancelInFlight.State.Phase != PhaseOperating {
 		t.Fatalf("in-flight cancel: %+v", cancelInFlight)
 	}
-	if got := c.Dispatch(OperationCompleted{Succeeded: true}); got.Err != nil || got.State.Phase != PhaseIdle || got.State.Status.Code != StatusCompleted {
+	if got := c.Dispatch(OperationCompleted{ID: paste.Effect.ID, Succeeded: true}); got.Err != nil || got.State.Phase != PhaseIdle || got.State.Status.Code != StatusCompleted {
 		t.Fatalf("complete: %+v", got)
 	}
 	if empty := c.Dispatch(OpenPopup{Mode: ModePaste}); empty.Err != nil {
@@ -96,7 +96,7 @@ func TestSaveCaptureOverwriteAndCommit(t *testing.T) {
 	if !reflect.DeepEqual(replaced.State.Config, original) {
 		t.Fatal("config changed before persistence result")
 	}
-	completed := c.Dispatch(OperationCompleted{Succeeded: true})
+	completed := c.Dispatch(OperationCompleted{ID: replaced.Effect.ID, Succeeded: true})
 	if completed.Err != nil || completed.State.Config.Slots[0].Text != captured || completed.State.CapturedText != "" || completed.State.Phase != PhaseIdle {
 		t.Fatalf("save completion: %+v", completed)
 	}
@@ -121,10 +121,62 @@ func TestCaptureFailureCancelAndOperationFailureDoNotMutateConfig(t *testing.T) 
 	c.Dispatch(BeginCapture{})
 	c.Dispatch(CaptureSucceeded{Text: "private-marker"})
 	c.Dispatch(SelectSlot{SlotID: "slot-2"})
-	c.Dispatch(ConfirmOverwrite{Accepted: true})
-	failedWrite := c.Dispatch(OperationCompleted{Succeeded: false})
+	failedSave := c.Dispatch(ConfirmOverwrite{Accepted: true})
+	failedWrite := c.Dispatch(OperationCompleted{ID: failedSave.Effect.ID, Succeeded: false})
 	if failedWrite.Err != nil || failedWrite.State.Status.Code != StatusOperationFailed || !reflect.DeepEqual(failedWrite.State.Config, original) || failedWrite.State.CapturedText != "" {
 		t.Fatalf("failed save: %+v", failedWrite)
+	}
+}
+
+func TestStaleOperationCompletionCannotCommitLaterSave(t *testing.T) {
+	c, original := newTestCoordinator(t)
+	startSave := func(slotID, text string) *Effect {
+		t.Helper()
+		if got := c.Dispatch(OpenPopup{Mode: ModeSave}); got.Err != nil {
+			t.Fatal(got.Err)
+		}
+		if got := c.Dispatch(BeginCapture{}); got.Err != nil {
+			t.Fatal(got.Err)
+		}
+		if got := c.Dispatch(CaptureSucceeded{Text: text}); got.Err != nil {
+			t.Fatal(got.Err)
+		}
+		selected := c.Dispatch(SelectSlot{SlotID: slotID})
+		if selected.Err != nil || selected.Effect == nil {
+			t.Fatalf("select %s: %+v", slotID, selected)
+		}
+		return selected.Effect
+	}
+
+	first := startSave("slot-3", "first-save")
+	if first.ID == 0 {
+		t.Fatal("first save has no operation ID")
+	}
+	if got := c.Dispatch(OperationCompleted{ID: first.ID, Succeeded: true}); got.Err != nil {
+		t.Fatalf("complete first save: %+v", got)
+	}
+	if c.State().Config.Slots[2].Text != "first-save" {
+		t.Fatal("first save was not committed")
+	}
+
+	second := startSave("slot-4", "second-save")
+	if second.ID <= first.ID {
+		t.Fatalf("operation IDs did not advance: first=%d second=%d", first.ID, second.ID)
+	}
+	beforeStale := c.State().Config
+	stale := c.Dispatch(OperationCompleted{ID: first.ID, Succeeded: true})
+	if stale.Err != ErrInvalidAction || stale.State.Phase != PhaseOperating || stale.State.Config.Slots[3].Text != "" {
+		t.Fatalf("stale completion affected second save: %+v", stale)
+	}
+	if !reflect.DeepEqual(stale.State.Config, beforeStale) {
+		t.Fatal("stale completion changed active config")
+	}
+	completed := c.Dispatch(OperationCompleted{ID: second.ID, Succeeded: true})
+	if completed.Err != nil || completed.State.Config.Slots[3].Text != "second-save" {
+		t.Fatalf("complete second save: %+v", completed)
+	}
+	if reflect.DeepEqual(completed.State.Config, original) {
+		t.Fatal("second save did not update candidate config")
 	}
 }
 

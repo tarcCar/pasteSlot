@@ -98,8 +98,14 @@ type Cancel struct{}
 
 func (Cancel) isAction() {}
 
-// OperationCompleted reports the outcome of an effect returned by Dispatch.
-type OperationCompleted struct{ Succeeded bool }
+// OperationID identifies a dispatched effect for matching its completion.
+type OperationID uint64
+
+// OperationCompleted reports the outcome of the matching effect returned by Dispatch.
+type OperationCompleted struct {
+	ID        OperationID
+	Succeeded bool
+}
 
 func (OperationCompleted) isAction() {}
 
@@ -114,6 +120,7 @@ const (
 // Effect is a request for the application runner. Text is intentionally
 // available only to the operation owner and must never be logged.
 type Effect struct {
+	ID        OperationID
 	Kind      EffectKind
 	SlotID    string
 	Text      string
@@ -136,8 +143,10 @@ var (
 
 // Coordinator owns workflow state and an immutable configuration snapshot.
 type Coordinator struct {
-	state       State
-	pendingSave *config.Config
+	state             State
+	pendingSave       *config.Config
+	nextOperationID   OperationID
+	activeOperationID OperationID
 }
 
 // NewCoordinator validates and copies cfg before accepting actions.
@@ -217,7 +226,7 @@ func (c *Coordinator) Dispatch(action Action) Transition {
 				break
 			}
 			next.Phase = PhaseOperating
-			effect = &Effect{Kind: EffectPaste, SlotID: a.SlotID, Text: text}
+			effect = c.newEffect(Effect{Kind: EffectPaste, SlotID: a.SlotID, Text: text})
 		} else {
 			candidate, status, saveErr := slots.SaveText(next.Config, a.SlotID, next.CapturedText, false)
 			if saveErr != nil {
@@ -233,7 +242,7 @@ func (c *Coordinator) Dispatch(action Action) Transition {
 				break
 			}
 			next.Phase = PhaseOperating
-			effect = saveEffect(a.SlotID, next.CapturedText, candidate)
+			effect = c.newEffect(saveEffect(a.SlotID, next.CapturedText, candidate))
 			candidateCopy := cloneConfig(candidate)
 			c.pendingSave = &candidateCopy
 		}
@@ -254,7 +263,7 @@ func (c *Coordinator) Dispatch(action Action) Transition {
 			break
 		}
 		next.Phase = PhaseOperating
-		effect = saveEffect(next.SelectedSlotID, next.CapturedText, candidate)
+		effect = c.newEffect(saveEffect(next.SelectedSlotID, next.CapturedText, candidate))
 		candidateCopy := cloneConfig(candidate)
 		c.pendingSave = &candidateCopy
 	case Cancel:
@@ -265,20 +274,21 @@ func (c *Coordinator) Dispatch(action Action) Transition {
 		c.pendingSave = nil
 		next = closedState(next.Config, StatusCancelled)
 	case OperationCompleted:
-		if next.Phase != PhaseOperating {
+		if next.Phase != PhaseOperating || a.ID == 0 || a.ID != c.activeOperationID {
 			err = ErrInvalidAction
 			break
 		}
+		if a.Succeeded && next.Mode == ModeSave && c.pendingSave == nil {
+			err = ErrInvalidAction
+			break
+		}
+		c.activeOperationID = 0
 		if !a.Succeeded {
 			c.pendingSave = nil
 			next = closedState(next.Config, StatusOperationFailed)
 			break
 		}
 		if next.Mode == ModeSave {
-			if c.pendingSave == nil {
-				err = ErrInvalidAction
-				break
-			}
 			next = closedState(*c.pendingSave, StatusCompleted)
 			c.pendingSave = nil
 		} else {
@@ -296,9 +306,19 @@ func (c *Coordinator) Dispatch(action Action) Transition {
 	return Transition{State: cloneState(c.state), Effect: effect, Err: err}
 }
 
-func saveEffect(id, text string, candidate config.Config) *Effect {
+func saveEffect(id, text string, candidate config.Config) Effect {
 	copy := cloneConfig(candidate)
-	return &Effect{Kind: EffectSave, SlotID: id, Text: text, Candidate: &copy}
+	return Effect{Kind: EffectSave, SlotID: id, Text: text, Candidate: &copy}
+}
+
+func (c *Coordinator) newEffect(effect Effect) *Effect {
+	c.nextOperationID++
+	if c.nextOperationID == 0 {
+		c.nextOperationID++
+	}
+	effect.ID = c.nextOperationID
+	c.activeOperationID = effect.ID
+	return &effect
 }
 
 func closedState(cfg config.Config, status StatusCode) State {
