@@ -64,30 +64,24 @@ This package currently supplies the model and defaults. Config path resolution, 
 
 ## 6. Platform boundary
 
-Define capabilities from observed requirements, not one large interface that promises unsupported behavior. A conceptual boundary is:
+`internal/platform` defines optional, independently implemented capabilities. There is intentionally no composite adapter interface: an OS can provide shortcuts while lacking a tray, or provide foreground capture without offering selected-text capture. Potentially blocking calls receive a context, and event-driven inputs use channels.
 
 ```go
-type Platform interface {
-    RegisterHotkeys(ctx context.Context, bindings []HotkeyBinding) error
-    Events() <-chan PlatformEvent
-    ShowTray(ctx context.Context, actions []TrayAction) error
-    CaptureForeground(ctx context.Context) (ForegroundToken, error)
-    ReadClipboardText(ctx context.Context) (string, error)
-    WriteClipboardText(ctx context.Context, text string) error
-    RequestCopy(ctx context.Context, target ForegroundToken) error
-    PasteText(ctx context.Context, target ForegroundToken, text string) error
-    Close() error
-}
+type Hotkeys interface { Register(context.Context, ShortcutBinding) error; Events() <-chan HotkeyEvent; Close() error }
+type Tray interface { Start(context.Context, []TrayAction) (<-chan TrayEvent, error); Close() error }
+type Foreground interface { Capture(context.Context) (TargetToken, error); Restore(context.Context, TargetToken) error }
+type TextCapture interface { CaptureSelectedText(context.Context, TargetToken) (CaptureResult, error) }
+type TextPaster interface { PasteText(context.Context, TargetToken, string) (PasteResult, error) }
 ```
 
-This is a design sketch, not a GOUI or OS API contract. Refine it after POC. In particular:
+These contracts are in `internal/platform/platform.go`; they are not a GOUI API or a claim that any adapter is implemented. In particular:
 
-- Separate shortcut registration outcome from shortcut events; report conflicts and permission denial.
-- Tray may be a distinct capability so it can fail independently.
+- Shortcut registration outcome is separate from later shortcut events. `platform.Failure` provides typed unsupported, permission-required/denied, conflict, cancellation, timeout, stale, and generic failure categories inspectable with `errors.Is`; its diagnostic string does not include supplied operation strings or text.
+- Tray, foreground capture/restoration, explicit text capture, and paste are separate capabilities. Startup integration is deferred until an application use case establishes its contract.
 - Clipboard snapshot/restore semantics must account for ownership and delayed reads. Avoid guaranteeing restoration until tested.
-- `ForegroundToken` should be opaque to shared code. The OS adapter owns its representation/lifetime.
-- A copy request must distinguish fresh capture from stale clipboard contents. A timestamp/hash alone may not prove the selected text was copied; use platform-specific evidence and explain limitations.
-- Paste may require writing the clipboard then simulating a paste key. The adapter coordinates focus and timing and reports partial failure.
+- `TargetToken` is opaque to shared workflow code; the OS adapter owns its mapping and lifetime.
+- `TextCapture` returns a `CaptureResult` only for a fresh explicit copy; on error, implementations return a zero result and do not expose stale clipboard text. Freshness evidence and clipboard restoration limitations remain adapter-specific.
+- `PasteResult` reports text delivery and clipboard restoration separately so partial completion is visible. The adapter coordinates clipboard writes, focus, timing, and paste simulation.
 - Capabilities should expose unsupported operation explicitly for platforms where OS policy prevents it.
 
 Prefer context cancellation, bounded waits, and explicit errors. Do not block the GOUI event thread while waiting on clipboard or native input operations.
