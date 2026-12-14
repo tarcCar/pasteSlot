@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"pasteslot/internal/buildinfo"
 	platform "pasteslot/internal/platform/windows"
@@ -30,6 +31,73 @@ func TestRouteHotkeyToMenu(t *testing.T) {
 			}
 			if gotID != tt.wantID {
 				t.Fatalf("menu widget ID = %q, want %q", gotID, tt.wantID)
+			}
+		})
+	}
+}
+
+func TestRunAsyncWithUIPostsCompletionAfterOperationReturns(t *testing.T) {
+	tests := []struct {
+		name    string
+		want    string
+		wantErr error
+	}{
+		{name: "success", want: "captured"},
+		{name: "failure", wantErr: errors.New("capture failed")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			posted := make(chan func(), 1)
+			started := make(chan struct{})
+			release := make(chan struct{})
+			returned := make(chan struct{})
+			var got string
+			var gotErr error
+			completed := false
+
+			go func() {
+				runAsyncWithUI(
+					func(fn func()) { posted <- fn },
+					func() (string, error) {
+						close(started)
+						<-release
+						return tt.want, tt.wantErr
+					},
+					func(result string, err error) {
+						completed = true
+						got, gotErr = result, err
+					},
+				)
+				close(returned)
+			}()
+
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("operation did not start")
+			}
+			select {
+			case <-returned:
+			case <-time.After(time.Second):
+				t.Fatal("dispatch callback waited for the blocking operation")
+			}
+
+			close(release)
+			var apply func()
+			select {
+			case apply = <-posted:
+			case <-time.After(time.Second):
+				t.Fatal("operation result was not posted")
+			}
+			if completed {
+				t.Fatal("completion ran before the queued UI callback")
+			}
+			apply()
+			if !completed {
+				t.Fatal("completion did not run when the queued UI callback was applied")
+			}
+			if got != tt.want || !errors.Is(gotErr, tt.wantErr) {
+				t.Fatalf("completion = (%q, %v), want (%q, %v)", got, gotErr, tt.want, tt.wantErr)
 			}
 		})
 	}
