@@ -4,14 +4,140 @@ package main
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"pasteslot/internal/buildinfo"
 	"pasteslot/internal/config"
+	contract "pasteslot/internal/platform"
 	platform "pasteslot/internal/platform/windows"
 )
+
+type testHotkeyRuntime struct {
+	events   chan platform.Event
+	closed   bool
+	closeErr error
+	order    *[]string
+}
+
+func (f *testHotkeyRuntime) Events() <-chan platform.Event                  { return f.events }
+func (f *testHotkeyRuntime) Rebind(platform.Action, platform.Binding) error { return nil }
+func (f *testHotkeyRuntime) Remove(platform.Action) error                   { return nil }
+func (f *testHotkeyRuntime) Close() error {
+	f.closed = true
+	if f.order != nil {
+		*f.order = append(*f.order, "hotkeys")
+	}
+	return f.closeErr
+}
+
+type testTrayRuntime struct {
+	events   chan contract.TrayEvent
+	closed   bool
+	closeErr error
+	order    *[]string
+}
+
+func (f *testTrayRuntime) Events() <-chan contract.TrayEvent { return f.events }
+func (f *testTrayRuntime) Close() error {
+	f.closed = true
+	if f.order != nil {
+		*f.order = append(*f.order, "tray")
+	}
+	return f.closeErr
+}
+
+func TestWithPlatformResourcesCleansEarlierResourceWhenTrayStartupFails(t *testing.T) {
+	hotkeys := &testHotkeyRuntime{events: make(chan platform.Event)}
+	startupErr := errors.New("tray unavailable")
+	runCalled := false
+	err := withPlatformResources(
+		func() (hotkeyRuntime, error) { return hotkeys, nil },
+		func() (trayRuntime, error) { return nil, startupErr },
+		func(hotkeyRuntime, trayRuntime) error { runCalled = true; return nil },
+	)
+	if !errors.Is(err, startupErr) || !hotkeys.closed || runCalled {
+		t.Fatalf("error = %v, hotkeys closed = %v, run called = %v", err, hotkeys.closed, runCalled)
+	}
+}
+
+func TestStartTrayWithNoticeShowsContentFreeStartupFailure(t *testing.T) {
+	startErr := errors.New("native tray failed")
+	var title, message string
+	tray, err := startTrayWithNotice(
+		func() (trayRuntime, error) { return nil, startErr },
+		func(gotTitle, gotMessage string) error { title, message = gotTitle, gotMessage; return nil },
+	)
+	if tray != nil || !errors.Is(err, startErr) {
+		t.Fatalf("tray = %v, error = %v; want startup error", tray, err)
+	}
+	if title != "PasteSlot" || !strings.Contains(message, "system tray could not be initialized") || strings.Contains(message, startErr.Error()) {
+		t.Fatalf("notice = (%q, %q), want fixed content-free startup guidance", title, message)
+	}
+}
+
+func TestWithPlatformResourcesClosesTrayBeforeHotkeys(t *testing.T) {
+	var order []string
+	hotkeys := &testHotkeyRuntime{events: make(chan platform.Event), order: &order}
+	tray := &testTrayRuntime{events: make(chan contract.TrayEvent)}
+	tray.order = &order
+	hotkeys.closeErr = nil
+	tray.closeErr = nil
+	err := withPlatformResources(
+		func() (hotkeyRuntime, error) { return hotkeys, nil },
+		func() (trayRuntime, error) { return tray, nil },
+		func(gotHotkeys hotkeyRuntime, gotTray trayRuntime) error {
+			if gotHotkeys != hotkeys || gotTray != tray {
+				t.Fatal("runtime dependencies were not forwarded")
+			}
+			order = append(order, "run")
+			return errors.New("UI failed")
+		},
+	)
+	if err == nil || !strings.Contains(err.Error(), "UI failed") {
+		t.Fatalf("error = %v, want UI failure", err)
+	}
+	if !tray.closed || !hotkeys.closed || !reflect.DeepEqual(order, []string{"run", "tray", "hotkeys"}) {
+		t.Fatalf("tray closed = %v, hotkeys closed = %v, order = %v", tray.closed, hotkeys.closed, order)
+	}
+}
+
+func TestBridgeTrayEventsPostsActionsAndStopsWhenChannelCloses(t *testing.T) {
+	events := make(chan contract.TrayEvent, 2)
+	events <- contract.TrayEvent{Action: contract.TrayOpenSettings}
+	events <- contract.TrayEvent{Action: contract.TrayOpenPaste}
+	close(events)
+	posted := make(chan func(), 2)
+	done := make(chan struct{})
+	var got []contract.TrayAction
+	go func() {
+		bridgeTrayEvents(events, func(action func()) { posted <- action }, func(action contract.TrayAction) { got = append(got, action) })
+		close(done)
+	}()
+	<-done
+	for i := 0; i < 2; i++ {
+		(<-posted)()
+	}
+	want := []contract.TrayAction{contract.TrayOpenSettings, contract.TrayOpenPaste}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("posted actions = %v, want %v", got, want)
+	}
+}
+
+func TestRouteTrayActionSelectsOnlySupportedActions(t *testing.T) {
+	var got []string
+	routeTrayAction(contract.TrayOpenSettings, trayActionHandlers{openSettings: func() { got = append(got, "settings") }})
+	routeTrayAction(contract.TrayOpenPaste, trayActionHandlers{openPaste: func() { got = append(got, "paste") }})
+	routeTrayAction(contract.TrayQuit, trayActionHandlers{quit: func() { got = append(got, "quit") }})
+	routeTrayAction(contract.TrayOpenSave, trayActionHandlers{openPaste: func() { got = append(got, "wrong") }})
+	routeTrayAction(contract.TrayToggleStartup, trayActionHandlers{openSettings: func() { got = append(got, "wrong") }})
+	want := []string{"settings", "paste", "quit"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("handled actions = %v, want %v", got, want)
+	}
+}
 
 func TestRouteHotkeyToMenu(t *testing.T) {
 	tests := []struct {

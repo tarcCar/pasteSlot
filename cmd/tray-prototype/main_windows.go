@@ -4,6 +4,7 @@ package main
 
 import (
 	"log"
+	"pasteslot/internal/platform"
 	"pasteslot/internal/platform/windows"
 )
 
@@ -18,11 +19,13 @@ func main() {
 		}
 	}()
 	log.Print("PasteSlot tray prototype started; open its notification-area menu.")
-	for action := range tray.Events() {
-		switch action {
-		case windows.TraySampleAction:
-			log.Print("Sample action selected.")
-		case windows.TrayQuitAction:
+	for event := range tray.Events() {
+		switch event.Action {
+		case platform.TrayOpenSettings:
+			log.Print("Settings action selected.")
+		case platform.TrayOpenPaste:
+			log.Print("Open paste popup action selected.")
+		case platform.TrayQuit:
 			return
 		}
 	}

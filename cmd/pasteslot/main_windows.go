@@ -15,6 +15,7 @@ import (
 	"pasteslot/internal/buildinfo"
 	"pasteslot/internal/config"
 	"pasteslot/internal/persistence"
+	contract "pasteslot/internal/platform"
 	platform "pasteslot/internal/platform/windows"
 	pasteui "pasteslot/internal/ui"
 )
@@ -22,6 +23,7 @@ import (
 const (
 	pasteMenuWidgetID = "paste-menu-button"
 	saveMenuWidgetID  = "save-menu-button"
+	mainWindowID      = "main"
 )
 
 type sampleSlot struct {
@@ -98,141 +100,214 @@ func runOwned() error {
 		loadStatus = "Configuration could not be loaded; using defaults for this session. " + loadErr.Error()
 	}
 
-	hotkeys, err := platform.Start()
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := hotkeys.Close(); err != nil {
-			log.Printf("shortcut cleanup failed: %v", err)
-		}
-	}()
-
-	startup := []string{fmt.Sprintf("Configuration path: %s", configPath)}
-	if firstRun {
-		loadStatus = fmt.Sprintf("First-run defaults ready (%d slots); saving is not implemented yet.", len(initialConfig.Slots))
-	}
-	startup = append(startup, loadStatus)
-	activeShortcuts, shortcutStatuses := registerConfiguredShortcuts(hotkeys, initialConfig)
-	startup = append(startup, shortcutStatuses...)
-
-	return ui.Run("com.pasteslot.app", func(app ui.App) ui.RootView {
-		lastAction := ui.MakeState("Choose a mode to open the shared slot list.")
-		var currentTarget uintptr
-		var capturedText string
-		var saveBusy atomic.Bool
-		state := sampleMenuState{lastAction: &lastAction, target: &currentTarget, captured: &capturedText}
-		var settingsView ui.View
-		if loadErr != nil {
-			settingsView = ui.Label("Settings are unavailable until the configuration file is repaired. The original file was left untouched.")
-		} else {
-			settingsSession, settingsErr := pasteui.NewSettingsSession(initialConfig, nil)
-			if settingsErr != nil {
-				settingsView = ui.Label("Settings are unavailable because configuration could not be initialized.")
-			} else {
-				settingsFields := pasteui.NewSettingsFields(initialConfig)
-				settingsView, settingsErr = pasteui.SettingsAsync(settingsSession, settingsFields, nil, func(candidate config.Config, complete func(bool, string)) {
-					runAsyncWithUI(app.Post,
-						func() (string, error) {
-							err := updateConfigAndShortcuts(candidate, activeShortcuts, hotkeys, func(cfg config.Config) error {
-								return persistence.SaveConfig(configPath, cfg)
-							})
-							if err == nil {
-								return "Settings saved and shortcuts updated.", nil
-							}
-							if errors.Is(err, platform.ErrShortcutConflict) {
-								if errors.Is(err, errShortcutRollback) {
-									return "Shortcut conflict; one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the conflict.", err
-								}
-								return "Shortcut conflict. Previous settings remain active; choose another chord and retry.", err
-							}
-							if errors.Is(err, errShortcutRollback) {
-								return "Settings update failed and one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the issue.", err
-							}
-							return "Settings could not be applied. Previous settings remain active; check the shortcut and storage settings, then retry.", err
-						},
-						func(message string, err error) {
-							complete(err == nil, message)
-							lastAction.Set(message)
-						},
-					)
-				})
-				if settingsErr != nil {
-					settingsView = ui.Label("Settings view could not be created.")
-				}
+	return withPlatformResources(
+		func() (hotkeyRuntime, error) { return platform.Start() },
+		func() (trayRuntime, error) {
+			return startTrayWithNotice(func() (trayRuntime, error) { return platform.StartTray() }, platform.ShowMessageBox)
+		},
+		func(hotkeys hotkeyRuntime, tray trayRuntime) error {
+			startup := []string{fmt.Sprintf("Configuration path: %s", configPath)}
+			if firstRun {
+				loadStatus = fmt.Sprintf("First-run defaults ready (%d slots); saving is not implemented yet.", len(initialConfig.Slots))
 			}
-		}
-		if len(startup) != 0 {
-			lastAction.Set(strings.Join(startup, " | "))
-		}
-		clearCaptureAfterMenuClose := func() {
-			app.Post(func() {
-				cancelCapturedSave(&capturedText)
-				saveBusy.Store(false)
-			})
-		}
-		go func() {
-			for event := range hotkeys.Events() {
-				event := event
-				if event.Action == platform.Save {
-					if !saveBusy.CompareAndSwap(false, true) {
-						app.Post(func() { lastAction.Set("A save capture is already in progress.") })
-						continue
+			startup = append(startup, loadStatus)
+			activeShortcuts, shortcutStatuses := registerConfiguredShortcuts(hotkeys, initialConfig)
+			startup = append(startup, shortcutStatuses...)
+
+			return ui.Run("com.pasteslot.app", func(app ui.App) ui.RootView {
+				lastAction := ui.MakeState("Choose a mode to open the shared slot list.")
+				settingsVisible := ui.MakeState(false)
+				var currentTarget uintptr
+				var capturedText string
+				var saveBusy atomic.Bool
+				state := sampleMenuState{lastAction: &lastAction, target: &currentTarget, captured: &capturedText}
+				var settingsView ui.View
+				if loadErr != nil {
+					settingsView = ui.Label("Settings are unavailable until the configuration file is repaired. The original file was left untouched.")
+				} else {
+					settingsSession, settingsErr := pasteui.NewSettingsSession(initialConfig, nil)
+					if settingsErr != nil {
+						settingsView = ui.Label("Settings are unavailable because configuration could not be initialized.")
+					} else {
+						settingsFields := pasteui.NewSettingsFields(initialConfig)
+						settingsView, settingsErr = pasteui.SettingsAsync(settingsSession, settingsFields, nil, func(candidate config.Config, complete func(bool, string)) {
+							runAsyncWithUI(app.Post,
+								func() (string, error) {
+									err := updateConfigAndShortcuts(candidate, activeShortcuts, hotkeys, func(cfg config.Config) error {
+										return persistence.SaveConfig(configPath, cfg)
+									})
+									if err == nil {
+										return "Settings saved and shortcuts updated.", nil
+									}
+									if errors.Is(err, platform.ErrShortcutConflict) {
+										if errors.Is(err, errShortcutRollback) {
+											return "Shortcut conflict; one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the conflict.", err
+										}
+										return "Shortcut conflict. Previous settings remain active; choose another chord and retry.", err
+									}
+									if errors.Is(err, errShortcutRollback) {
+										return "Settings update failed and one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the issue.", err
+									}
+									return "Settings could not be applied. Previous settings remain active; check the shortcut and storage settings, then retry.", err
+								},
+								func(message string, err error) {
+									complete(err == nil, message)
+									lastAction.Set(message)
+								},
+							)
+						})
+						if settingsErr != nil {
+							settingsView = ui.Label("Settings view could not be created.")
+						}
 					}
-					runAsyncWithUI(app.Post,
-						func() (string, error) {
-							return platform.CopySelectedText(event.Target)
-						},
-						func(text string, err error) {
+				}
+				if len(startup) != 0 {
+					lastAction.Set(strings.Join(startup, " | "))
+				}
+				clearCaptureAfterMenuClose := func() {
+					app.Post(func() {
+						cancelCapturedSave(&capturedText)
+						saveBusy.Store(false)
+					})
+				}
+				go func() {
+					for event := range hotkeys.Events() {
+						event := event
+						if event.Action == platform.Save {
+							app.Post(func() { lastAction.Set("Save capture is unavailable until the Windows save shortcut is verified.") })
+							continue
+						}
+						app.Post(func() {
 							currentTarget = event.Target
-							if err != nil {
-								cancelCapturedSave(&capturedText)
-								saveBusy.Store(false)
-								lastAction.Set("Save capture failed: " + err.Error())
+							if currentTarget == 0 {
+								lastAction.Set("Paste shortcut received no foreground target.")
 								return
 							}
-							capturedText = text
-							if err := openSampleMenu(app, platform.Save, state); err != nil {
-								cancelCapturedSave(&capturedText)
-								saveBusy.Store(false)
-								lastAction.Set(fmt.Sprintf("Save shortcut could not open its menu: %v", err))
+							if err := openSampleMenu(app, event.Action, state); err != nil {
+								lastAction.Set(fmt.Sprintf("%s shortcut could not open its menu: %v", actionLabel(event.Action), err))
 								return
 							}
-							lastAction.Set("Fresh selected text captured. Choose an empty slot or confirm replacement.")
+							lastAction.Set(actionLabel(event.Action) + " global shortcut opened its menu.")
+						})
+					}
+				}()
+				go bridgeTrayEvents(tray.Events(), app.Post, func(action contract.TrayAction) {
+					routeTrayAction(action, trayActionHandlers{
+						openSettings: func() {
+							settingsVisible.Set(true)
+							lastAction.Set("Settings opened from the tray.")
 						},
-					)
-					continue
-				}
-				app.Post(func() {
-					currentTarget = event.Target
-					if currentTarget == 0 {
-						lastAction.Set("Paste shortcut received no foreground target.")
-						return
-					}
-					if err := openSampleMenu(app, event.Action, state); err != nil {
-						lastAction.Set(fmt.Sprintf("%s shortcut could not open its menu: %v", actionLabel(event.Action), err))
-						return
-					}
-					lastAction.Set(actionLabel(event.Action) + " global shortcut opened its menu.")
+						openPaste: func() {
+							settingsVisible.Set(false)
+							if err := openSampleMenu(app, platform.Paste, state); err != nil {
+								lastAction.Set("Paste popup could not be opened from the tray.")
+								return
+							}
+							lastAction.Set("Paste popup opened from the tray.")
+						},
+						quit: app.Quit,
+					})
 				})
-			}
-		}()
 
-		return ui.Window("main").
-			Title("PasteSlot popup prototype").
-			Size(640, 760).
-			Content(ui.VBox(
-				ui.Label("PasteSlot shared popup prototype"),
-				ui.Label("Global shortcuts are stored in the local configuration and edited below."),
-				ui.Label("Save requests Ctrl+C from the prior foreground app; Escape cancels without changing a sample slot."),
-				ui.HBox(
-					ui.MenuButton("Open paste popup").ID(pasteMenuWidgetID).Menu(slotMenu(app, "Paste", state)...).OnClosed(clearCaptureAfterMenuClose),
-					ui.MenuButton("Open save popup").ID(saveMenuWidgetID).Menu(slotMenu(app, "Save", state)...).OnClosed(clearCaptureAfterMenuClose),
-				).Spacing(12),
-				ui.Label("").BindText(&lastAction),
-				settingsView,
-			).Padding(20).Spacing(16))
-	})
+				return ui.Window(mainWindowID).
+					Title("PasteSlot").
+					Size(640, 760).
+					Content(ui.Build(func() ui.View {
+						rows := []ui.View{
+							ui.Label("PasteSlot"),
+							ui.Label("Global shortcuts are stored in the local configuration and edited in Settings."),
+							ui.HBox(
+								ui.Button("Settings").OnClick(func() { settingsVisible.Set(true) }),
+								ui.MenuButton("Open paste popup").ID(pasteMenuWidgetID).Menu(slotMenu(app, "Paste", state)...).OnClosed(clearCaptureAfterMenuClose),
+							).Spacing(12),
+							ui.Label("").BindText(&lastAction),
+						}
+						if settingsVisible.Get() {
+							rows = append(rows, settingsView)
+						} else {
+							rows = append(rows, ui.Label("Use the paste shortcut or Open paste popup to choose a slot."))
+						}
+						return ui.VBox(rows...).Padding(20).Spacing(16)
+					}))
+			})
+		},
+	)
+}
+
+func startTrayWithNotice(start func() (trayRuntime, error), notify func(string, string) error) (trayRuntime, error) {
+	tray, err := start()
+	if err == nil {
+		return tray, nil
+	}
+	if notify == nil {
+		return nil, err
+	}
+	return nil, errors.Join(err, notify("PasteSlot", "The system tray could not be initialized. PasteSlot will close; check Windows notification area access and try again."))
+}
+
+type hotkeyRuntime interface {
+	Events() <-chan platform.Event
+	Rebind(platform.Action, platform.Binding) error
+	Remove(platform.Action) error
+	Close() error
+}
+
+type trayRuntime interface {
+	Events() <-chan contract.TrayEvent
+	Close() error
+}
+
+func withPlatformResources(
+	startHotkeys func() (hotkeyRuntime, error),
+	startTray func() (trayRuntime, error),
+	run func(hotkeyRuntime, trayRuntime) error,
+) error {
+	hotkeys, err := startHotkeys()
+	if err != nil {
+		return fmt.Errorf("start global shortcuts: %w", err)
+	}
+	if hotkeys == nil {
+		return errors.New("global shortcut startup returned no adapter")
+	}
+	tray, err := startTray()
+	if err != nil {
+		return errors.Join(fmt.Errorf("start system tray: %w", err), hotkeys.Close())
+	}
+	if tray == nil {
+		return errors.Join(errors.New("system tray startup returned no adapter"), hotkeys.Close())
+	}
+	runErr := run(hotkeys, tray)
+	return errors.Join(runErr, tray.Close(), hotkeys.Close())
+}
+
+type trayActionHandlers struct {
+	openSettings func()
+	openPaste    func()
+	quit         func()
+}
+
+func bridgeTrayEvents(events <-chan contract.TrayEvent, post func(func()), route func(contract.TrayAction)) {
+	for event := range events {
+		event := event
+		post(func() { route(event.Action) })
+	}
+}
+
+func routeTrayAction(action contract.TrayAction, handlers trayActionHandlers) {
+	switch action {
+	case contract.TrayOpenSettings:
+		if handlers.openSettings != nil {
+			handlers.openSettings()
+		}
+	case contract.TrayOpenPaste:
+		if handlers.openPaste != nil {
+			handlers.openPaste()
+		}
+	case contract.TrayQuit:
+		if handlers.quit != nil {
+			handlers.quit()
+		}
+	}
 }
 
 func showBuildInfo(display func(title, message string) error) error {
