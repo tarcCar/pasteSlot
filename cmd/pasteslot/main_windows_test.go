@@ -219,3 +219,69 @@ func TestSnapshotSlotForPasteCopiesMutableFields(t *testing.T) {
 		t.Fatalf("snapshot = (%q, %q), want original slot values", name, text)
 	}
 }
+
+type instanceFake struct {
+	closeErr error
+	closed   bool
+}
+
+func (f *instanceFake) Close() error {
+	f.closed = true
+	return f.closeErr
+}
+
+func TestWithSingleInstanceRunsAndReleasesOwnership(t *testing.T) {
+	instance := &instanceFake{}
+	run := false
+	err := withSingleInstance(
+		func() (instanceOwnership, error) { return instance, nil },
+		func() error { t.Fatal("duplicate handler called for acquired instance"); return nil },
+		func() error { run = true; return nil },
+	)
+	if err != nil {
+		t.Fatalf("withSingleInstance() error = %v", err)
+	}
+	if !run || !instance.closed {
+		t.Fatalf("run = %v, ownership closed = %v; want both true", run, instance.closed)
+	}
+}
+
+func TestWithSingleInstanceHandlesDuplicateWithoutStarting(t *testing.T) {
+	var handled, run bool
+	err := withSingleInstance(
+		func() (instanceOwnership, error) { return nil, platform.ErrAlreadyRunning },
+		func() error { handled = true; return nil },
+		func() error { run = true; return nil },
+	)
+	if err != nil {
+		t.Fatalf("withSingleInstance() error = %v", err)
+	}
+	if !handled || run {
+		t.Fatalf("duplicate handled = %v, owned startup ran = %v; want true, false", handled, run)
+	}
+}
+
+func TestWithSingleInstanceReleasesOwnershipAfterStartupFailure(t *testing.T) {
+	instance := &instanceFake{closeErr: errors.New("close failed")}
+	startupErr := errors.New("startup failed")
+	err := withSingleInstance(
+		func() (instanceOwnership, error) { return instance, nil },
+		func() error { return nil },
+		func() error { return startupErr },
+	)
+	if !instance.closed || !errors.Is(err, startupErr) || !errors.Is(err, instance.closeErr) {
+		t.Fatalf("withSingleInstance() = %v, closed = %v; want both errors and release", err, instance.closed)
+	}
+}
+
+func TestWithSingleInstanceRejectsMissingOwnershipHandle(t *testing.T) {
+	run := false
+	err := withSingleInstance(
+		func() (instanceOwnership, error) { return nil, nil },
+		func() error { return nil },
+		func() error { run = true; return nil },
+	)
+	if err == nil || run {
+		t.Fatalf("withSingleInstance() = %v, run = %v; want error without startup", err, run)
+	}
+}

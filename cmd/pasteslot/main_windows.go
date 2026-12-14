@@ -55,6 +55,36 @@ func run() error {
 	if *showVersion {
 		return showBuildInfo(platform.ShowMessageBox)
 	}
+	return withSingleInstance(
+		func() (instanceOwnership, error) { return platform.AcquireSingleInstance() },
+		func() error { return platform.ShowMessageBox("PasteSlot", "PasteSlot is already running.") },
+		func() error { return runOwned(*pasteChord, *saveChord) },
+	)
+}
+
+type instanceOwnership interface {
+	Close() error
+}
+
+func withSingleInstance(
+	acquire func() (instanceOwnership, error),
+	showAlreadyRunning func() error,
+	runOwned func() error,
+) error {
+	instance, err := acquire()
+	if errors.Is(err, platform.ErrAlreadyRunning) {
+		return showAlreadyRunning()
+	}
+	if err != nil {
+		return err
+	}
+	if instance == nil {
+		return errors.New("single-instance acquisition returned no ownership handle")
+	}
+	return errors.Join(runOwned(), instance.Close())
+}
+
+func runOwned(pasteChord, saveChord string) error {
 	configPath, err := persistence.ConfigPath()
 	if err != nil {
 		return err
@@ -69,11 +99,11 @@ func run() error {
 		loadStatus = "Configuration could not be loaded; using defaults for this session. " + loadErr.Error()
 	}
 
-	pasteBinding, err := platform.ParseBinding(*pasteChord)
+	pasteBinding, err := platform.ParseBinding(pasteChord)
 	if err != nil {
 		return fmt.Errorf("paste shortcut: %w", err)
 	}
-	saveBinding, err := platform.ParseBinding(*saveChord)
+	saveBinding, err := platform.ParseBinding(saveChord)
 	if err != nil {
 		return fmt.Errorf("save shortcut: %w", err)
 	}
@@ -95,12 +125,12 @@ func run() error {
 	if err := hotkeys.Rebind(platform.Paste, pasteBinding); err != nil {
 		startup = append(startup, "Paste shortcut unavailable: "+err.Error())
 	} else {
-		startup = append(startup, "Paste shortcut registered: "+*pasteChord)
+		startup = append(startup, "Paste shortcut registered: "+pasteChord)
 	}
 	if err := hotkeys.Rebind(platform.Save, saveBinding); err != nil {
 		startup = append(startup, "Save shortcut unavailable: "+err.Error())
 	} else {
-		startup = append(startup, "Save shortcut registered: "+*saveChord)
+		startup = append(startup, "Save shortcut registered: "+saveChord)
 	}
 
 	return ui.Run("com.pasteslot.app", func(app ui.App) ui.RootView {

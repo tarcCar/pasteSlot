@@ -55,7 +55,7 @@ Tasks are ordered by dependency. Each implementation task should include focused
 
 ## Phase 3 — Windows MVP integration
 
-- [ ] 3.1 Implement single-instance lifecycle and Windows platform adapter.
+- [x] 3.1 Implement single-instance lifecycle and Windows platform adapter. A Windows-session named mutex is acquired before configuration loading or shortcut/UI startup; a duplicate launch receives a visible, content-free notice and starts no competing resources. Ownership is released on normal exit and startup failure. Windows-target tests cover duplicate detection/reacquisition and lifecycle cleanup. This establishes the process-ownership boundary only; it does not claim full Windows product support or complete the capability workflows in tasks 3.2–3.10.
 - [ ] 3.2 Register configured paste/save hotkeys; show conflicts and recover when user changes bindings.
 - [ ] 3.3 Implement tray icon/menu with Settings, applicable popup action, startup toggle if supported, and Quit.
 - [ ] 3.4 Implement foreground token capture/restore, clipboard handling, and text paste; preserve clipboard only with proven safe behavior.
