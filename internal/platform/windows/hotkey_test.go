@@ -8,7 +8,44 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"pasteslot/internal/config"
 )
+
+func TestBindingForPortableShortcut(t *testing.T) {
+	tests := []struct {
+		name     string
+		shortcut config.Shortcut
+		want     Binding
+	}{
+		{"ctrl shift letter", config.Shortcut{Modifiers: []config.Modifier{config.ModifierControl, config.ModifierShift}, Key: "V"}, Binding{Modifiers: modControl | modShift | modNoRepeat, Key: 'V'}},
+		{"alt digit", config.Shortcut{Modifiers: []config.Modifier{config.ModifierAlt}, Key: "7"}, Binding{Modifiers: modAlt | modNoRepeat, Key: '7'}},
+		{"meta function key", config.Shortcut{Modifiers: []config.Modifier{config.ModifierMeta}, Key: "F8"}, Binding{Modifiers: modWin | modNoRepeat, Key: 0x77}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := BindingForShortcut(tt.shortcut)
+			if err != nil {
+				t.Fatalf("BindingForShortcut() error = %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("BindingForShortcut() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBindingForPortableShortcutRejectsUnsupportedValues(t *testing.T) {
+	for _, shortcut := range []config.Shortcut{
+		{Modifiers: []config.Modifier{config.ModifierControl}, Key: ""},
+		{Modifiers: []config.Modifier{config.ModifierControl}, Key: "F12"},
+		{Modifiers: []config.Modifier{config.Modifier("hyper")}, Key: "V"},
+	} {
+		if _, err := BindingForShortcut(shortcut); err == nil {
+			t.Fatalf("BindingForShortcut(%+v) unexpectedly succeeded", shortcut)
+		}
+	}
+}
 
 func TestParseBinding(t *testing.T) {
 	got, err := ParseBinding(" ctrl + shift + f11 ")
@@ -72,7 +109,7 @@ func TestRegistryRetainsReplacementWhenRollbackFails(t *testing.T) {
 	}
 
 	err := registry.rebind(Paste, replacement)
-	if err == nil || !errors.Is(err, oldUnregisterErr) || !errors.Is(err, replacementUnregisterErr) {
+	if err == nil || !errors.Is(err, oldUnregisterErr) || !errors.Is(err, replacementUnregisterErr) || !errors.Is(err, ErrRebindRollback) {
 		t.Fatalf("rebind error = %v, want both unregister errors", err)
 	}
 	if _, ok := registry.owned[replacementID]; !ok {
@@ -130,6 +167,57 @@ func TestRegistryCloseUnregistersEveryActiveBinding(t *testing.T) {
 	}
 	if len(native.active) != 0 || len(registry.byAction) != 0 || len(registry.owned) != 0 {
 		t.Fatalf("registrations remain after close: native=%v owned=%v registry=%v", native.active, registry.owned, registry.byAction)
+	}
+}
+
+func TestRegistryRemoveUnregistersKnownActionAndIgnoresAbsentAction(t *testing.T) {
+	native := newFakeRegistrar()
+	registry := newRegistry(native)
+	if err := registry.rebind(Paste, Binding{Modifiers: modControl, Key: 'V'}); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.rebind(Save, Binding{Modifiers: modControl, Key: 'C'}); err != nil {
+		t.Fatal(err)
+	}
+	var pasteID int
+	for id, binding := range native.active {
+		if binding.Key == 'V' {
+			pasteID = id
+		}
+	}
+	if err := registry.remove(Paste); err != nil {
+		t.Fatalf("remove paste: %v", err)
+	}
+	if _, ok := registry.byAction[Paste]; ok || native.unregisterCalls[pasteID] != 1 {
+		t.Fatal("remove did not unregister and forget active paste binding")
+	}
+	if err := registry.remove(Paste); err != nil {
+		t.Fatalf("repeat remove paste: %v", err)
+	}
+	if native.unregisterCalls[pasteID] != 1 {
+		t.Fatalf("repeat removal retried native unregister: calls=%d", native.unregisterCalls[pasteID])
+	}
+	if err := registry.close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(native.active) != 0 {
+		t.Fatalf("native registrations remain after close: %v", native.active)
+	}
+}
+
+func TestAdapterRemoveRunsOnMessageThread(t *testing.T) {
+	adapter, _, native := newTestAdapter(t)
+	if err := adapter.Rebind(Paste, Binding{Modifiers: modControl, Key: 'V'}); err != nil {
+		t.Fatal(err)
+	}
+	if len(native.active) != 1 {
+		t.Fatalf("active native registrations = %d, want 1", len(native.active))
+	}
+	if err := adapter.Remove(Paste); err != nil {
+		t.Fatalf("Adapter.Remove() error = %v", err)
+	}
+	if len(native.active) != 0 {
+		t.Fatalf("Adapter.Remove() left native registrations: %v", native.active)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"pasteslot/internal/config"
 	"pasteslot/internal/persistence"
 	platform "pasteslot/internal/platform/windows"
+	pasteui "pasteslot/internal/ui"
 )
 
 const (
@@ -49,8 +50,6 @@ func main() {
 
 func run() error {
 	showVersion := flag.Bool("version", false, "show build metadata and exit")
-	pasteChord := flag.String("paste-hotkey", "CTRL+SHIFT+V", "global shortcut for the paste sample")
-	saveChord := flag.String("save-hotkey", "CTRL+SHIFT+C", "global shortcut for the save sample")
 	flag.Parse()
 	if *showVersion {
 		return showBuildInfo(platform.ShowMessageBox)
@@ -58,7 +57,7 @@ func run() error {
 	return withSingleInstance(
 		func() (instanceOwnership, error) { return platform.AcquireSingleInstance() },
 		func() error { return platform.ShowMessageBox("PasteSlot", "PasteSlot is already running.") },
-		func() error { return runOwned(*pasteChord, *saveChord) },
+		runOwned,
 	)
 }
 
@@ -84,7 +83,7 @@ func withSingleInstance(
 	return errors.Join(runOwned(), instance.Close())
 }
 
-func runOwned(pasteChord, saveChord string) error {
+func runOwned() error {
 	configPath, err := persistence.ConfigPath()
 	if err != nil {
 		return err
@@ -99,14 +98,6 @@ func runOwned(pasteChord, saveChord string) error {
 		loadStatus = "Configuration could not be loaded; using defaults for this session. " + loadErr.Error()
 	}
 
-	pasteBinding, err := platform.ParseBinding(pasteChord)
-	if err != nil {
-		return fmt.Errorf("paste shortcut: %w", err)
-	}
-	saveBinding, err := platform.ParseBinding(saveChord)
-	if err != nil {
-		return fmt.Errorf("save shortcut: %w", err)
-	}
 	hotkeys, err := platform.Start()
 	if err != nil {
 		return err
@@ -122,16 +113,8 @@ func runOwned(pasteChord, saveChord string) error {
 		loadStatus = fmt.Sprintf("First-run defaults ready (%d slots); saving is not implemented yet.", len(initialConfig.Slots))
 	}
 	startup = append(startup, loadStatus)
-	if err := hotkeys.Rebind(platform.Paste, pasteBinding); err != nil {
-		startup = append(startup, "Paste shortcut unavailable: "+err.Error())
-	} else {
-		startup = append(startup, "Paste shortcut registered: "+pasteChord)
-	}
-	if err := hotkeys.Rebind(platform.Save, saveBinding); err != nil {
-		startup = append(startup, "Save shortcut unavailable: "+err.Error())
-	} else {
-		startup = append(startup, "Save shortcut registered: "+saveChord)
-	}
+	activeShortcuts, shortcutStatuses := registerConfiguredShortcuts(hotkeys, initialConfig)
+	startup = append(startup, shortcutStatuses...)
 
 	return ui.Run("com.pasteslot.app", func(app ui.App) ui.RootView {
 		lastAction := ui.MakeState("Choose a mode to open the shared slot list.")
@@ -139,6 +122,46 @@ func runOwned(pasteChord, saveChord string) error {
 		var capturedText string
 		var saveBusy atomic.Bool
 		state := sampleMenuState{lastAction: &lastAction, target: &currentTarget, captured: &capturedText}
+		var settingsView ui.View
+		if loadErr != nil {
+			settingsView = ui.Label("Settings are unavailable until the configuration file is repaired. The original file was left untouched.")
+		} else {
+			settingsSession, settingsErr := pasteui.NewSettingsSession(initialConfig, nil)
+			if settingsErr != nil {
+				settingsView = ui.Label("Settings are unavailable because configuration could not be initialized.")
+			} else {
+				settingsFields := pasteui.NewSettingsFields(initialConfig)
+				settingsView, settingsErr = pasteui.SettingsAsync(settingsSession, settingsFields, nil, func(candidate config.Config, complete func(bool, string)) {
+					runAsyncWithUI(app.Post,
+						func() (string, error) {
+							err := updateConfigAndShortcuts(candidate, activeShortcuts, hotkeys, func(cfg config.Config) error {
+								return persistence.SaveConfig(configPath, cfg)
+							})
+							if err == nil {
+								return "Settings saved and shortcuts updated.", nil
+							}
+							if errors.Is(err, platform.ErrShortcutConflict) {
+								if errors.Is(err, errShortcutRollback) {
+									return "Shortcut conflict; one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the conflict.", err
+								}
+								return "Shortcut conflict. Previous settings remain active; choose another chord and retry.", err
+							}
+							if errors.Is(err, errShortcutRollback) {
+								return "Settings update failed and one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the issue.", err
+							}
+							return "Settings could not be applied. Previous settings remain active; check the shortcut and storage settings, then retry.", err
+						},
+						func(message string, err error) {
+							complete(err == nil, message)
+							lastAction.Set(message)
+						},
+					)
+				})
+				if settingsErr != nil {
+					settingsView = ui.Label("Settings view could not be created.")
+				}
+			}
+		}
 		if len(startup) != 0 {
 			lastAction.Set(strings.Join(startup, " | "))
 		}
@@ -197,16 +220,17 @@ func runOwned(pasteChord, saveChord string) error {
 
 		return ui.Window("main").
 			Title("PasteSlot popup prototype").
-			Size(520, 300).
+			Size(640, 760).
 			Content(ui.VBox(
 				ui.Label("PasteSlot shared popup prototype"),
-				ui.Label("Global shortcuts are configurable at launch with -paste-hotkey and -save-hotkey."),
+				ui.Label("Global shortcuts are stored in the local configuration and edited below."),
 				ui.Label("Save requests Ctrl+C from the prior foreground app; Escape cancels without changing a sample slot."),
 				ui.HBox(
 					ui.MenuButton("Open paste popup").ID(pasteMenuWidgetID).Menu(slotMenu(app, "Paste", state)...).OnClosed(clearCaptureAfterMenuClose),
 					ui.MenuButton("Open save popup").ID(saveMenuWidgetID).Menu(slotMenu(app, "Save", state)...).OnClosed(clearCaptureAfterMenuClose),
 				).Spacing(12),
 				ui.Label("").BindText(&lastAction),
+				settingsView,
 			).Padding(20).Spacing(16))
 	})
 }

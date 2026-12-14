@@ -4,10 +4,12 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"pasteslot/internal/buildinfo"
+	"pasteslot/internal/config"
 	platform "pasteslot/internal/platform/windows"
 )
 
@@ -284,4 +286,394 @@ func TestWithSingleInstanceRejectsMissingOwnershipHandle(t *testing.T) {
 	if err == nil || run {
 		t.Fatalf("withSingleInstance() = %v, run = %v; want error without startup", err, run)
 	}
+}
+
+func TestRegisterConfiguredShortcutsAttemptsBothActions(t *testing.T) {
+	registry := &fakeShortcutRegistry{failAction: platform.Paste, failErr: platform.ErrShortcutConflict}
+	active, statuses := registerConfiguredShortcuts(registry, config.Defaults())
+	if len(registry.calls) != 2 || registry.calls[0] != platform.Paste || registry.calls[1] != platform.Save {
+		t.Fatalf("registered actions = %v, want paste and save attempts", registry.calls)
+	}
+	if len(statuses) != 2 || !strings.Contains(statuses[0], "Paste shortcut conflict") || !strings.Contains(statuses[1], "Save shortcut registered") {
+		t.Fatalf("startup statuses = %v", statuses)
+	}
+	if _, ok := active.byAction[platform.Paste]; ok {
+		t.Fatal("conflicting paste shortcut was recorded as active")
+	}
+	if _, ok := active.byAction[platform.Save]; !ok {
+		t.Fatal("successfully registered save shortcut was not recorded")
+	}
+}
+
+func TestUpdateConfigAndShortcutsCommitsBindingsAndConfig(t *testing.T) {
+	current, candidate := changedShortcutConfig()
+	registry := newFakeShortcutRegistry(current)
+	active := activeRegistrationsFor(current)
+	persistCalls := 0
+	err := updateConfigAndShortcuts(candidate, active, registry, func(got config.Config) error {
+		persistCalls++
+		if got.Shortcuts.Paste.Key != candidate.Shortcuts.Paste.Key || got.Shortcuts.Save.Key != candidate.Shortcuts.Save.Key {
+			t.Fatalf("persisted shortcuts = %+v, want candidate", got.Shortcuts)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("updateConfigAndShortcuts() error = %v", err)
+	}
+	if persistCalls != 1 || !registry.matches(candidate) {
+		t.Fatalf("persist calls = %d, registered candidate = %v", persistCalls, registry.matches(candidate))
+	}
+	if !active.matches(candidate) {
+		t.Fatal("active shortcut state did not commit candidate bindings")
+	}
+}
+
+func TestUpdateConfigAndShortcutsRetryRestoresMissingStartupBinding(t *testing.T) {
+	cfg := config.Defaults()
+	registry := &fakeShortcutRegistry{}
+	if err := updateConfigAndShortcuts(cfg, newShortcutRegistrations(), registry, func(config.Config) error { return nil }); err != nil {
+		t.Fatalf("retry update error = %v", err)
+	}
+	if !registry.matches(cfg) || len(registry.calls) != 2 {
+		t.Fatalf("retry did not register both configured actions: calls=%v", registry.calls)
+	}
+}
+
+func TestUpdateConfigAndShortcutsRollsBackPartialRegistration(t *testing.T) {
+	current, candidate := changedShortcutConfig()
+	registry := newFakeShortcutRegistry(current)
+	active := activeRegistrationsFor(current)
+	registry.failAt[2] = platform.ErrShortcutConflict
+	persistCalled := false
+	err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error {
+		persistCalled = true
+		return nil
+	})
+	if !errors.Is(err, platform.ErrShortcutConflict) || persistCalled {
+		t.Fatalf("error = %v, persist called = %v; want conflict before persistence", err, persistCalled)
+	}
+	if !registry.matches(current) {
+		t.Fatal("partial registration failure did not restore active bindings")
+	}
+}
+
+func TestUpdateConfigAndShortcutsRollsBackOnPersistenceFailure(t *testing.T) {
+	current, candidate := changedShortcutConfig()
+	registry := newFakeShortcutRegistry(current)
+	active := activeRegistrationsFor(current)
+	persistErr := errors.New("write failed")
+	err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error { return persistErr })
+	if !errors.Is(err, persistErr) {
+		t.Fatalf("update error = %v, want persistence failure", err)
+	}
+	if !registry.matches(current) {
+		t.Fatal("persistence failure did not restore active bindings")
+	}
+	if !active.matches(current) {
+		t.Fatal("persistence failure did not restore tracked active bindings")
+	}
+}
+
+func TestUpdateConfigAndShortcutsReportsRollbackFailure(t *testing.T) {
+	current, candidate := changedShortcutConfig()
+	registry := newFakeShortcutRegistry(current)
+	active := activeRegistrationsFor(current)
+	registry.failAt[2] = platform.ErrShortcutConflict
+	registry.failAt[3] = errors.New("rollback failed")
+	err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error { return nil })
+	if !errors.Is(err, platform.ErrShortcutConflict) || !errors.Is(err, errShortcutRollback) {
+		t.Fatalf("update error = %v, want conflict and rollback sentinel", err)
+	}
+	if registry.matches(current) {
+		t.Fatal("fake registry unexpectedly restored binding after injected rollback failure")
+	}
+}
+
+func TestUpdateConfigAndShortcutsRetriesAfterConflictClears(t *testing.T) {
+	current, candidate := changedShortcutConfig()
+	registry := newFakeShortcutRegistry(current)
+	active := activeRegistrationsFor(current)
+	registry.failAt[2] = platform.ErrShortcutConflict
+	if err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error { return nil }); !errors.Is(err, platform.ErrShortcutConflict) {
+		t.Fatalf("first update error = %v, want conflict", err)
+	}
+	registry.failAt = nil
+	if err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error { return nil }); err != nil {
+		t.Fatalf("retry error = %v", err)
+	}
+	if !registry.matches(candidate) {
+		t.Fatal("retry did not activate candidate bindings")
+	}
+}
+
+func TestUpdateConfigAndShortcutsSwapsBindingsTransactionally(t *testing.T) {
+	current := config.Defaults()
+	candidate := config.Defaults()
+	candidate.Shortcuts.Paste = current.Shortcuts.Save
+	candidate.Shortcuts.Save = current.Shortcuts.Paste
+	registry := newFakeShortcutRegistry(current)
+	active := activeRegistrationsFor(current)
+	registry.failAt[1] = platform.ErrShortcutConflict // first temporary chord is occupied
+	if err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error { return nil }); err != nil {
+		t.Fatalf("swap error = %v", err)
+	}
+	if !registry.matches(candidate) {
+		t.Fatal("swap did not activate both requested actions")
+	}
+	if len(registry.calls) != 4 {
+		t.Fatalf("rebind calls = %d, want one temporary conflict and three successful changes", len(registry.calls))
+	}
+}
+
+func TestUpdateConfigAndShortcutsRollsBackFailedSwapPersistence(t *testing.T) {
+	current := config.Defaults()
+	candidate := config.Defaults()
+	candidate.Shortcuts.Paste = current.Shortcuts.Save
+	candidate.Shortcuts.Save = current.Shortcuts.Paste
+	registry := newFakeShortcutRegistry(current)
+	active := activeRegistrationsFor(current)
+	persistErr := errors.New("write failed")
+	err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error { return persistErr })
+	if !errors.Is(err, persistErr) {
+		t.Fatalf("swap error = %v, want persistence failure", err)
+	}
+	if !registry.matches(current) {
+		t.Fatal("failed swap persistence did not restore original registrations")
+	}
+}
+
+func TestUpdateConfigAndShortcutsRejectsInvalidBeforeSideEffects(t *testing.T) {
+	current, candidate := changedShortcutConfig()
+	candidate.Shortcuts.Save = candidate.Shortcuts.Paste
+	registry := newFakeShortcutRegistry(current)
+	active := activeRegistrationsFor(current)
+	persistCalled := false
+	err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error {
+		persistCalled = true
+		return nil
+	})
+	if err == nil || len(registry.calls) != 0 || persistCalled || !registry.matches(current) {
+		t.Fatalf("invalid update: error=%v calls=%v persisted=%v", err, registry.calls, persistCalled)
+	}
+}
+
+func TestUpdateConfigAndShortcutsRepairsUnsupportedPersistedShortcut(t *testing.T) {
+	current := config.Defaults()
+	current.Shortcuts.Paste.Key = "F12" // valid in portable config, unsupported by this Windows adapter.
+	candidate := current
+	candidate.Shortcuts.Paste = config.Shortcut{Modifiers: []config.Modifier{config.ModifierControl, config.ModifierAlt}, Key: "P"}
+	active := activeRegistrationsFor(current)
+	registry := newFakeShortcutRegistry(current)
+	if _, ok := active.byAction[platform.Paste]; ok {
+		t.Fatal("unsupported persisted paste chord should be absent at startup")
+	}
+	if _, ok := active.byAction[platform.Save]; !ok {
+		t.Fatal("supported save chord should remain active")
+	}
+	persistCalls := 0
+	err := updateConfigAndShortcuts(candidate, active, registry, func(got config.Config) error {
+		persistCalls++
+		if got.Shortcuts.Paste.Key != "P" {
+			t.Fatalf("persisted paste key = %q, want P", got.Shortcuts.Paste.Key)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("repair unsupported current binding: %v", err)
+	}
+	if persistCalls != 1 || !registry.matches(candidate) || !active.matches(candidate) {
+		t.Fatalf("repair did not commit: persists=%d registered=%v active=%v", persistCalls, registry.matches(candidate), active.matches(candidate))
+	}
+}
+
+func TestUpdateConfigAndShortcutsRepairsUnavailablePasteUsingActiveSaveChord(t *testing.T) {
+	current := config.Defaults()
+	current.Shortcuts.Paste.Key = "F12"
+	candidate := current
+	candidate.Shortcuts.Paste = current.Shortcuts.Save
+	candidate.Shortcuts.Save = config.Shortcut{Modifiers: []config.Modifier{config.ModifierControl, config.ModifierAlt}, Key: "S"}
+	active := activeRegistrationsFor(current)
+	registry := newFakeShortcutRegistry(current)
+	if err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error { return nil }); err != nil {
+		t.Fatalf("repair unavailable paste using active save chord: %v", err)
+	}
+	if !registry.matches(candidate) || !active.matches(candidate) {
+		t.Fatal("recovered paste and moved save bindings were not both activated")
+	}
+	if len(registry.calls) < 2 || registry.calls[0] != platform.Save || registry.calls[1] != platform.Paste {
+		t.Fatalf("rebind order = %v, want save freed before paste takes its chord", registry.calls)
+	}
+}
+
+func TestUpdateConfigAndShortcutsRepairsUnavailableSaveUsingActivePasteChord(t *testing.T) {
+	current := config.Defaults()
+	current.Shortcuts.Save.Key = "F12"
+	candidate := current
+	candidate.Shortcuts.Save = current.Shortcuts.Paste
+	candidate.Shortcuts.Paste = config.Shortcut{Modifiers: []config.Modifier{config.ModifierControl, config.ModifierAlt}, Key: "P"}
+	active := activeRegistrationsFor(current)
+	registry := newFakeShortcutRegistry(current)
+	if err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error { return nil }); err != nil {
+		t.Fatalf("repair unavailable save using active paste chord: %v", err)
+	}
+	if !registry.matches(candidate) || !active.matches(candidate) {
+		t.Fatal("moved paste and recovered save bindings were not both activated")
+	}
+	if len(registry.calls) < 2 || registry.calls[0] != platform.Paste || registry.calls[1] != platform.Save {
+		t.Fatalf("rebind order = %v, want paste freed before save takes its chord", registry.calls)
+	}
+}
+
+func TestUpdateConfigAndShortcutsRepairRollbackRestoresAbsentBinding(t *testing.T) {
+	current := config.Defaults()
+	current.Shortcuts.Paste.Key = "F12"
+	candidate := current
+	candidate.Shortcuts.Paste = config.Shortcut{Modifiers: []config.Modifier{config.ModifierControl, config.ModifierAlt}, Key: "P"}
+	active := activeRegistrationsFor(current)
+	registry := newFakeShortcutRegistry(current)
+	persistErr := errors.New("write failed")
+	err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error { return persistErr })
+	if !errors.Is(err, persistErr) {
+		t.Fatalf("repair error = %v, want persistence error", err)
+	}
+	if _, ok := registry.bindings[platform.Paste]; ok {
+		t.Fatal("rollback should remove the newly staged paste registration")
+	}
+	if _, ok := active.byAction[platform.Paste]; ok {
+		t.Fatal("rollback should restore paste to absent state")
+	}
+	if _, ok := active.byAction[platform.Save]; !ok || !registry.matchesOnlySave(current) {
+		t.Fatal("rollback did not preserve the active save registration")
+	}
+}
+
+func TestUpdateConfigAndShortcutsFailedRepairKeepsAbsentBinding(t *testing.T) {
+	current := config.Defaults()
+	current.Shortcuts.Paste.Key = "F12"
+	candidate := current
+	candidate.Shortcuts.Paste = config.Shortcut{Modifiers: []config.Modifier{config.ModifierControl, config.ModifierAlt}, Key: "P"}
+	active := activeRegistrationsFor(current)
+	registry := newFakeShortcutRegistry(current)
+	registry.failAction = platform.Paste
+	registry.failErr = platform.ErrShortcutConflict
+	persistCalled := false
+	err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error {
+		persistCalled = true
+		return nil
+	})
+	if !errors.Is(err, platform.ErrShortcutConflict) || persistCalled {
+		t.Fatalf("repair error = %v, persisted = %v; want registration conflict before persistence", err, persistCalled)
+	}
+	if _, ok := active.byAction[platform.Paste]; ok || !registry.matchesOnlySave(current) {
+		t.Fatal("failed repair changed absent paste or active save registration")
+	}
+}
+
+func TestUpdateConfigAndShortcutsRejectsUnsupportedCandidateBeforeSideEffects(t *testing.T) {
+	current, candidate := changedShortcutConfig()
+	candidate.Shortcuts.Paste.Key = "F12"
+	active := activeRegistrationsFor(current)
+	registry := newFakeShortcutRegistry(current)
+	persistCalled := false
+	err := updateConfigAndShortcuts(candidate, active, registry, func(config.Config) error {
+		persistCalled = true
+		return nil
+	})
+	if err == nil || len(registry.calls) != 0 || persistCalled || !active.matches(current) {
+		t.Fatalf("unsupported candidate had side effects: err=%v calls=%v persisted=%v", err, registry.calls, persistCalled)
+	}
+}
+
+func changedShortcutConfig() (config.Config, config.Config) {
+	current := config.Defaults()
+	candidate := config.Defaults()
+	candidate.Shortcuts.Paste = config.Shortcut{Modifiers: []config.Modifier{config.ModifierControl, config.ModifierAlt}, Key: "P"}
+	candidate.Shortcuts.Save = config.Shortcut{Modifiers: []config.Modifier{config.ModifierControl, config.ModifierAlt}, Key: "S"}
+	return current, candidate
+}
+
+type fakeShortcutRegistry struct {
+	bindings   map[platform.Action]platform.Binding
+	calls      []platform.Action
+	failAt     map[int]error
+	failAction platform.Action
+	failErr    error
+}
+
+func newFakeShortcutRegistry(cfg config.Config) *fakeShortcutRegistry {
+	bindings := make(map[platform.Action]platform.Binding)
+	for action, value := range map[platform.Action]config.Shortcut{platform.Paste: cfg.Shortcuts.Paste, platform.Save: cfg.Shortcuts.Save} {
+		if binding, err := platform.BindingForShortcut(value); err == nil {
+			bindings[action] = binding
+		}
+	}
+	return &fakeShortcutRegistry{bindings: bindings, failAt: make(map[int]error)}
+}
+
+func activeRegistrationsFor(cfg config.Config) *shortcutRegistrations {
+	active := newShortcutRegistrations()
+	for action, value := range map[platform.Action]config.Shortcut{platform.Paste: cfg.Shortcuts.Paste, platform.Save: cfg.Shortcuts.Save} {
+		if binding, err := platform.BindingForShortcut(value); err == nil {
+			active.byAction[action] = binding
+		}
+	}
+	return active
+}
+
+func (f *fakeShortcutRegistry) Rebind(action platform.Action, binding platform.Binding) error {
+	f.calls = append(f.calls, action)
+	if err := f.failAt[len(f.calls)]; err != nil {
+		return err
+	}
+	if action == f.failAction && f.failErr != nil {
+		return f.failErr
+	}
+	if f.bindings == nil {
+		f.bindings = make(map[platform.Action]platform.Binding)
+	}
+	for other, active := range f.bindings {
+		if other != action && active == binding {
+			return platform.ErrShortcutConflict
+		}
+	}
+	f.bindings[action] = binding
+	return nil
+}
+
+func (f *fakeShortcutRegistry) Remove(action platform.Action) error {
+	f.calls = append(f.calls, action)
+	if err := f.failAt[len(f.calls)]; err != nil {
+		return err
+	}
+	delete(f.bindings, action)
+	return nil
+}
+
+func (f *fakeShortcutRegistry) matches(cfg config.Config) bool {
+	want, err := shortcutBindings(cfg)
+	if err != nil {
+		return false
+	}
+	return f.bindings[platform.Paste] == want[platform.Paste] && f.bindings[platform.Save] == want[platform.Save]
+}
+
+func (f *fakeShortcutRegistry) matchesOnlySave(cfg config.Config) bool {
+	want, err := platform.BindingForShortcut(cfg.Shortcuts.Save)
+	if err != nil || len(f.bindings) != 1 {
+		return false
+	}
+	return f.bindings[platform.Save] == want
+}
+
+func (s *shortcutRegistrations) matches(cfg config.Config) bool {
+	want := activeRegistrationsFor(cfg)
+	if len(s.byAction) != len(want.byAction) {
+		return false
+	}
+	for action, binding := range want.byAction {
+		if s.byAction[action] != binding {
+			return false
+		}
+	}
+	return true
 }

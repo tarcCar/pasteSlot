@@ -16,6 +16,7 @@ const (
 	settingsCanceledMessage   = "Changes canceled."
 	settingsValidationMessage = "Settings are invalid. Review slot names, quick keys, and shortcuts, then try again."
 	settingsSaveFailedMessage = "Settings could not be saved. Your changes are still available to retry."
+	settingsSavingMessage     = "Applying settings…"
 	startupUnavailableMessage = "Start on login is unavailable on this platform. The saved preference does not change OS startup behavior."
 )
 
@@ -27,6 +28,7 @@ type SettingsSession struct {
 	draft   config.Config
 	status  string
 	persist func(config.Config) error
+	saving  bool
 }
 
 // NewSettingsSession validates cfg and creates an isolated editing session.
@@ -56,7 +58,7 @@ func (s *SettingsSession) Draft() config.Config {
 
 // SetDraft replaces the editable candidate without changing active settings.
 func (s *SettingsSession) SetDraft(candidate config.Config) {
-	if s == nil {
+	if s == nil || s.saving {
 		return
 	}
 	s.draft = cloneSettingsConfig(candidate)
@@ -97,9 +99,60 @@ func (s *SettingsSession) Save() error {
 	return nil
 }
 
+// BeginSave validates and snapshots the current draft for asynchronous work.
+// The active configuration is unchanged until CompleteSave reports success.
+func (s *SettingsSession) BeginSave() (config.Config, error) {
+	if s == nil {
+		return config.Config{}, errors.New("ui: settings session is unavailable")
+	}
+	if s.saving {
+		return config.Config{}, errors.New("ui: settings update is already in progress")
+	}
+	if err := s.draft.Validate(); err != nil {
+		s.status = settingsValidationMessage
+		return config.Config{}, errors.New("ui: settings are invalid")
+	}
+	s.saving = true
+	s.status = settingsSavingMessage
+	return cloneSettingsConfig(s.draft), nil
+}
+
+// CompleteSave ends one asynchronous update. On failure it keeps active state
+// unchanged and preserves the editable draft for correction or retry.
+func (s *SettingsSession) CompleteSave(candidate config.Config, succeeded bool, message string) {
+	if s == nil || !s.saving {
+		return
+	}
+	s.saving = false
+	if !succeeded {
+		s.status = message
+		if s.status == "" {
+			s.status = settingsSaveFailedMessage
+		}
+		return
+	}
+	if err := candidate.Validate(); err != nil {
+		s.status = settingsValidationMessage
+		return
+	}
+	s.active = cloneSettingsConfig(candidate)
+	s.draft = cloneSettingsConfig(candidate)
+	s.status = message
+	if s.status == "" {
+		s.status = settingsSavedMessage
+	}
+}
+
+// Saving reports whether an asynchronous save is in progress.
+func (s *SettingsSession) Saving() bool { return s != nil && s.saving }
+
 // Cancel discards the editable candidate and restores the last active config.
 func (s *SettingsSession) Cancel() {
 	if s == nil {
+		return
+	}
+	if s.saving {
+		s.status = "Settings are still being applied. Wait for the result before canceling."
 		return
 	}
 	s.draft = cloneSettingsConfig(s.active)
@@ -152,6 +205,20 @@ func NewSettingsFields(cfg config.Config) *SettingsFields {
 // Startup is displayed as unavailable because no platform capability contract
 // currently owns that behavior.
 func Settings(session *SettingsSession, fields *SettingsFields, onCancel func()) (ui.View, error) {
+	return settingsView(session, fields, onCancel, nil)
+}
+
+// SettingsAsync builds the settings form with non-blocking save delivery. The
+// submit function runs when the user saves and must call complete once the
+// update finishes, typically through ui.App.Post.
+func SettingsAsync(session *SettingsSession, fields *SettingsFields, onCancel func(), submit func(config.Config, func(bool, string))) (ui.View, error) {
+	if submit == nil {
+		return nil, errors.New("ui: asynchronous settings submit callback is required")
+	}
+	return settingsView(session, fields, onCancel, submit)
+}
+
+func settingsView(session *SettingsSession, fields *SettingsFields, onCancel func(), submit func(config.Config, func(bool, string))) (ui.View, error) {
 	if session == nil || fields == nil {
 		return nil, errors.New("ui: settings session and fields are required")
 	}
@@ -182,16 +249,37 @@ func Settings(session *SettingsSession, fields *SettingsFields, onCancel func())
 			ui.Label(startupUnavailableMessage),
 			ui.Label().BindText(&fields.Status),
 			ui.Button("Save settings").OnClick(func() {
+				if submit != nil && session.Saving() {
+					fields.Status.Set(settingsSavingMessage)
+					return
+				}
 				candidate := session.Draft()
 				if !applyFields(&candidate, fields) {
 					fields.Status.Set(settingsValidationMessage)
 					return
 				}
 				session.SetDraft(candidate)
+				if submit != nil {
+					candidate, err := session.BeginSave()
+					if err != nil {
+						fields.Status.Set(session.Status())
+						return
+					}
+					fields.Status.Set(session.Status())
+					submit(candidate, func(succeeded bool, message string) {
+						session.CompleteSave(candidate, succeeded, message)
+						fields.Status.Set(session.Status())
+					})
+					return
+				}
 				_ = session.Save()
 				fields.Status.Set(session.Status())
 			}),
 			ui.Button("Cancel").OnClick(func() {
+				if session.Saving() {
+					fields.Status.Set("Settings are still being applied. Wait for the result before canceling.")
+					return
+				}
 				session.Cancel()
 				resetSettingsFields(fields, session.Draft())
 				fields.Status.Set(session.Status())
