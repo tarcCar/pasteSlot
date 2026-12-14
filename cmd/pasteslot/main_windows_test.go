@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -25,6 +26,9 @@ type testHotkeyRuntime struct {
 func (f *testHotkeyRuntime) Events() <-chan platform.Event                  { return f.events }
 func (f *testHotkeyRuntime) Rebind(platform.Action, platform.Binding) error { return nil }
 func (f *testHotkeyRuntime) Remove(platform.Action) error                   { return nil }
+func (f *testHotkeyRuntime) PasteText(context.Context, contract.TargetToken, string) (contract.PasteResult, error) {
+	return contract.PasteResult{TextDelivered: true, ClipboardRestored: true}, nil
+}
 func (f *testHotkeyRuntime) Close() error {
 	f.closed = true
 	if f.order != nil {
@@ -802,4 +806,16 @@ func (s *shortcutRegistrations) matches(cfg config.Config) bool {
 		}
 	}
 	return true
+}
+
+func TestPasteCompletionMessageWarnsBeforeRetryAfterAmbiguousInput(t *testing.T) {
+	for _, restored := range []bool{true, false} {
+		message := pasteCompletionMessage("Slot 1", contract.PasteResult{TextDeliveryAmbiguous: true, ClipboardRestored: restored}, contract.ErrFailed)
+		if !strings.Contains(message, "may have occurred") || !strings.Contains(message, "Check the target") || !strings.Contains(message, "before retrying") {
+			t.Errorf("message = %q, want ambiguous delivery and retry guidance", message)
+		}
+		if strings.Contains(message, "Paste failed") || strings.Contains(message, "Pasted the Slot 1") {
+			t.Errorf("message = %q, should not claim failure or definite delivery", message)
+		}
+	}
 }

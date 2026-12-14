@@ -165,11 +165,13 @@ type TextCapture interface {
 	CaptureSelectedText(context.Context, TargetToken) (CaptureResult, error)
 }
 
-// PasteResult separates successful text delivery from clipboard restoration.
-// A true TextDelivered with false ClipboardRestored is a partial success.
+// PasteResult separates text delivery from clipboard restoration. If an input
+// sequence may have delivered text but the adapter cannot prove it did,
+// TextDeliveryAmbiguous is true and TextDelivered remains false.
 type PasteResult struct {
-	TextDelivered     bool
-	ClipboardRestored bool
+	TextDelivered         bool
+	TextDeliveryAmbiguous bool
+	ClipboardRestored     bool
 }
 
 // TextPaster pastes text into a captured target and reports delivery and

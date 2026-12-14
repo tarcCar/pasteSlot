@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -40,8 +41,9 @@ var sampleSlots = []sampleSlot{
 
 type sampleMenuState struct {
 	lastAction *ui.State[string]
-	target     *uintptr
+	target     *contract.TargetToken
 	captured   *string
+	paster     contract.TextPaster
 }
 
 func main() {
@@ -117,10 +119,10 @@ func runOwned() error {
 			return ui.Run("com.pasteslot.app", func(app ui.App) ui.RootView {
 				lastAction := ui.MakeState("Choose a mode to open the shared slot list.")
 				settingsVisible := ui.MakeState(false)
-				var currentTarget uintptr
+				var currentTarget contract.TargetToken
 				var capturedText string
 				var saveBusy atomic.Bool
-				state := sampleMenuState{lastAction: &lastAction, target: &currentTarget, captured: &capturedText}
+				state := sampleMenuState{lastAction: &lastAction, target: &currentTarget, captured: &capturedText, paster: hotkeys}
 				var settingsView ui.View
 				if loadErr != nil {
 					settingsView = ui.Label("Settings are unavailable until the configuration file is repaired. The original file was left untouched.")
@@ -179,8 +181,12 @@ func runOwned() error {
 						}
 						app.Post(func() {
 							currentTarget = event.Target
-							if currentTarget == 0 {
-								lastAction.Set("Paste shortcut received no foreground target.")
+							if currentTarget == "" {
+								if event.TargetFailure == contract.FailurePermissionDenied {
+									lastAction.Set("Paste target could not be captured because Windows denied access to that window.")
+								} else {
+									lastAction.Set("Paste shortcut received no usable foreground target.")
+								}
 								return
 							}
 							if err := openSampleMenu(app, event.Action, state); err != nil {
@@ -249,6 +255,7 @@ type hotkeyRuntime interface {
 	Events() <-chan platform.Event
 	Rebind(platform.Action, platform.Binding) error
 	Remove(platform.Action) error
+	PasteText(context.Context, contract.TargetToken, string) (contract.PasteResult, error)
 	Close() error
 }
 
@@ -368,7 +375,7 @@ func slotMenu(app ui.App, mode string, state sampleMenuState) []*ui.MenuItemView
 		if mode == "Paste" {
 			items = append(items, ui.MenuItem(label, func() {
 				target := *state.target
-				*state.target = 0
+				*state.target = ""
 				if slot.text == "" {
 					state.lastAction.Set("Empty sample slots cannot be pasted.")
 					return
@@ -376,15 +383,11 @@ func slotMenu(app ui.App, mode string, state sampleMenuState) []*ui.MenuItemView
 				slotName, slotText := snapshotSlotForPaste(slot)
 				state.lastAction.Set("Pasting the " + slotName + " sample slot.")
 				runAsyncWithUI(app.Post,
-					func() (struct{}, error) {
-						return struct{}{}, platform.PasteText(target, slotText)
+					func() (contract.PasteResult, error) {
+						return state.paster.PasteText(context.Background(), target, slotText)
 					},
-					func(_ struct{}, err error) {
-						if err != nil {
-							state.lastAction.Set("Paste failed: " + err.Error())
-							return
-						}
-						state.lastAction.Set("Pasted the " + slotName + " sample slot; previous plain-text clipboard contents were restored.")
+					func(result contract.PasteResult, err error) {
+						state.lastAction.Set(pasteCompletionMessage(slotName, result, err))
 					},
 				)
 			}))
@@ -417,6 +420,25 @@ func slotMenu(app ui.App, mode string, state sampleMenuState) []*ui.MenuItemView
 		))
 	}
 	return items
+}
+
+func pasteCompletionMessage(slotName string, result contract.PasteResult, err error) string {
+	if result.TextDeliveryAmbiguous {
+		if result.ClipboardRestored {
+			return "Paste may have occurred after partial input. Check the target before retrying."
+		}
+		return "Paste may have occurred after partial input. Check the target and clipboard before retrying."
+	}
+	if result.TextDelivered && result.ClipboardRestored {
+		if err != nil {
+			return "Text was pasted and clipboard contents were restored; the operation ended early."
+		}
+		return "Pasted the " + slotName + " sample slot; previous clipboard contents were restored."
+	}
+	if result.TextDelivered {
+		return "Text was pasted, but clipboard contents changed or could not be restored."
+	}
+	return "Paste failed before text delivery."
 }
 
 func snapshotSlotForPaste(slot *sampleSlot) (name, text string) {
