@@ -3,67 +3,120 @@
 package windows
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"runtime"
 	"time"
+
+	"pasteslot/internal/platform"
 )
+
+type clipboardSnapshot struct {
+	text     string
+	present  bool
+	sequence uint32
+}
 
 type pasteOps interface {
 	createClipboardOwner() (uintptr, func(), error)
-	snapshotAndWrite(owner uintptr, text string) (string, error)
-	restore(owner uintptr, text string) error
+	snapshotAndWrite(owner uintptr, text string) (clipboardSnapshot, error)
+	restore(owner uintptr, snapshot clipboardSnapshot) (bool, error)
 	focus(target uintptr) error
-	sendCtrlV() error
+	sendCtrlV() (bool, error)
 }
 
-// Paste replaces plain Unicode clipboard text, focuses the captured target,
-// sends Ctrl+V, then attempts to restore the previous plain text.
-func PasteText(target uintptr, text string) error {
-	return runOnLockedThread(func() error {
-		return pasteWith(nativePasteOps{}, target, text, func() { time.Sleep(200 * time.Millisecond) })
+func (f *ForegroundAdapter) PasteText(ctx context.Context, token platform.TargetToken, text string) (platform.PasteResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := contextFailure(ctx, platform.CapabilityPaste, "paste"); err != nil {
+		return platform.PasteResult{}, err
+	}
+	target, err := f.registry.resolve(token)
+	if err != nil {
+		return platform.PasteResult{}, platformFailure(platform.CapabilityPaste, "paste", platform.FailureStale)
+	}
+	if text == "" {
+		return platform.PasteResult{}, platformFailure(platform.CapabilityPaste, "paste", platform.FailureFailed)
+	}
+	return pasteWithContext(ctx, f.paste, target, text, waitForClipboardConsumer, func() bool {
+		_, err := f.registry.resolve(token)
+		return err == nil
 	})
 }
 
-func pasteWith(ops pasteOps, target uintptr, text string, afterInput func()) error {
-	if target == 0 {
-		return errors.New("paste target is no longer available")
+func waitForClipboardConsumer(ctx context.Context) error {
+	timer := time.NewTimer(200 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
-	if text == "" {
-		return errors.New("empty sample slots cannot be pasted")
-	}
-	owner, closeOwner, err := ops.createClipboardOwner()
-	if err != nil {
-		return fmt.Errorf("create clipboard owner: %w", err)
-	}
-	defer closeOwner()
-
-	previous, err := ops.snapshotAndWrite(owner, text)
-	if err != nil {
-		return fmt.Errorf("clipboard snapshot or write failed: %w", err)
-	}
-	restore := func() error { return ops.restore(owner, previous) }
-	if err := ops.focus(target); err != nil {
-		if restoreErr := restore(); restoreErr != nil {
-			return errors.Join(fmt.Errorf("restore target focus: %w", err), fmt.Errorf("restore previous clipboard text: %w", restoreErr))
-		}
-		return fmt.Errorf("restore target focus: %w", err)
-	}
-	if err := ops.sendCtrlV(); err != nil {
-		if restoreErr := restore(); restoreErr != nil {
-			return errors.Join(fmt.Errorf("send paste input: %w", err), fmt.Errorf("restore previous clipboard text: %w", restoreErr))
-		}
-		return fmt.Errorf("send paste input: %w", err)
-	}
-	afterInput()
-	if err := restore(); err != nil {
-		return fmt.Errorf("text was pasted, but previous clipboard text could not be restored: %w", err)
-	}
-	return nil
 }
 
-func runOnLockedThread(fn func() error) error {
+func pasteWithContext(ctx context.Context, ops pasteOps, target uintptr, text string, wait func(context.Context) error, targetStillValid func() bool) (platform.PasteResult, error) {
+	result := platform.PasteResult{}
+	if target == 0 || text == "" {
+		return result, platformFailure(platform.CapabilityPaste, "paste", platform.FailureFailed)
+	}
+	if err := contextFailure(ctx, platform.CapabilityPaste, "paste"); err != nil {
+		return result, err
+	}
+	var runErr error
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	return fn()
+	owner, closeOwner, err := ops.createClipboardOwner()
+	if err != nil {
+		return result, platformFailure(platform.CapabilityPaste, "clipboard", platform.FailureFailed)
+	}
+	defer closeOwner()
+	if err := contextFailure(ctx, platform.CapabilityPaste, "paste"); err != nil {
+		return result, err
+	}
+	snapshot, err := ops.snapshotAndWrite(owner, text)
+	if err != nil {
+		return result, platformFailure(platform.CapabilityPaste, "clipboard", platform.FailureFailed)
+	}
+	restore := func() error {
+		restored, restoreErr := ops.restore(owner, snapshot)
+		result.ClipboardRestored = restored
+		if restoreErr != nil || !restored {
+			return platformFailure(platform.CapabilityPaste, "clipboard_restore", platform.FailureFailed)
+		}
+		return nil
+	}
+	if err := contextFailure(ctx, platform.CapabilityPaste, "paste"); err != nil {
+		return result, errors.Join(err, restore())
+	}
+	if targetStillValid != nil && !targetStillValid() {
+		return result, errors.Join(platformFailure(platform.CapabilityPaste, "target", platform.FailureStale), restore())
+	}
+	if err := ops.focus(target); err != nil {
+		return result, errors.Join(platformFailure(platform.CapabilityPaste, "focus", platform.FailureFailed), restore())
+	}
+	if err := contextFailure(ctx, platform.CapabilityPaste, "paste"); err != nil {
+		return result, errors.Join(err, restore())
+	}
+	delivered, sendErr := ops.sendCtrlV()
+	result.TextDelivered = delivered
+	if sendErr != nil || !delivered {
+		return result, errors.Join(platformFailure(platform.CapabilityPaste, "input", platform.FailureFailed), restore())
+	}
+	if wait != nil {
+		runErr = wait(ctx)
+	} else if err := contextFailure(ctx, platform.CapabilityPaste, "paste"); err != nil {
+		runErr = err
+	}
+	restoreErr := restore()
+	if runErr != nil {
+		return result, errors.Join(platformFailure(platform.CapabilityPaste, "paste", platform.FailureCancelled), restoreErr)
+	}
+	if restoreErr != nil {
+		return result, restoreErr
+	}
+	return result, nil
 }
+
+var _ platform.TextPaster = (*ForegroundAdapter)(nil)

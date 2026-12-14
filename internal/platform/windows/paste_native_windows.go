@@ -22,24 +22,25 @@ const (
 )
 
 var (
-	user32Paste           = syscall.NewLazyDLL("user32.dll")
-	kernel32Paste         = syscall.NewLazyDLL("kernel32.dll")
-	createWindowExProc    = user32Paste.NewProc("CreateWindowExW")
-	destroyWindowProc     = user32Paste.NewProc("DestroyWindow")
-	openClipboardProc     = user32Paste.NewProc("OpenClipboard")
-	closeClipboardProc    = user32Paste.NewProc("CloseClipboard")
-	enumClipboardProc     = user32Paste.NewProc("EnumClipboardFormats")
-	emptyClipboardProc    = user32Paste.NewProc("EmptyClipboard")
-	isClipboardFormatProc = user32Paste.NewProc("IsClipboardFormatAvailable")
-	getClipboardDataProc  = user32Paste.NewProc("GetClipboardData")
-	setClipboardDataProc  = user32Paste.NewProc("SetClipboardData")
-	setForegroundProc     = user32Paste.NewProc("SetForegroundWindow")
-	sendInputProc         = user32Paste.NewProc("SendInput")
-	globalAllocProc       = kernel32Paste.NewProc("GlobalAlloc")
-	globalFreeProc        = kernel32Paste.NewProc("GlobalFree")
-	globalLockProc        = kernel32Paste.NewProc("GlobalLock")
-	globalUnlockProc      = kernel32Paste.NewProc("GlobalUnlock")
-	globalSizeProc        = kernel32Paste.NewProc("GlobalSize")
+	user32Paste              = syscall.NewLazyDLL("user32.dll")
+	kernel32Paste            = syscall.NewLazyDLL("kernel32.dll")
+	createWindowExProc       = user32Paste.NewProc("CreateWindowExW")
+	destroyWindowProc        = user32Paste.NewProc("DestroyWindow")
+	openClipboardProc        = user32Paste.NewProc("OpenClipboard")
+	closeClipboardProc       = user32Paste.NewProc("CloseClipboard")
+	enumClipboardProc        = user32Paste.NewProc("EnumClipboardFormats")
+	emptyClipboardProc       = user32Paste.NewProc("EmptyClipboard")
+	isClipboardFormatProc    = user32Paste.NewProc("IsClipboardFormatAvailable")
+	getClipboardDataProc     = user32Paste.NewProc("GetClipboardData")
+	setClipboardDataProc     = user32Paste.NewProc("SetClipboardData")
+	setForegroundProc        = user32Paste.NewProc("SetForegroundWindow")
+	sendInputProc            = user32Paste.NewProc("SendInput")
+	globalAllocProc          = kernel32Paste.NewProc("GlobalAlloc")
+	globalFreeProc           = kernel32Paste.NewProc("GlobalFree")
+	globalLockProc           = kernel32Paste.NewProc("GlobalLock")
+	globalUnlockProc         = kernel32Paste.NewProc("GlobalUnlock")
+	globalSizeProc           = kernel32Paste.NewProc("GlobalSize")
+	getClipboardSequenceProc = user32Paste.NewProc("GetClipboardSequenceNumber")
 )
 
 type nativePasteOps struct{}
@@ -60,31 +61,37 @@ func (nativePasteOps) createClipboardOwner() (uintptr, func(), error) {
 	return window, func() { destroyWindowProc.Call(window) }, nil
 }
 
-func (nativePasteOps) snapshotAndWrite(owner uintptr, text string) (string, error) {
+func (nativePasteOps) snapshotAndWrite(owner uintptr, text string) (clipboardSnapshot, error) {
 	if err := openClipboard(owner); err != nil {
-		return "", err
+		return clipboardSnapshot{}, err
 	}
 	defer closeClipboard()
-	previous, err := readUnicodeClipboard()
+	previous, present, err := readUnicodeClipboardState()
 	if err != nil {
-		return "", err
+		return clipboardSnapshot{}, err
 	}
 	if err := writeUnicodeClipboard(text); err != nil {
-		restoreErr := writeUnicodeClipboard(previous)
+		restoreErr := restoreUnicodeClipboard(previous, present)
 		if restoreErr != nil {
-			return "", errors.Join(fmt.Errorf("write sample text: %w", err), fmt.Errorf("roll back clipboard snapshot: %w", restoreErr))
+			return clipboardSnapshot{}, errors.Join(fmt.Errorf("write temporary paste text: %w", err), fmt.Errorf("roll back clipboard snapshot: %w", restoreErr))
 		}
-		return "", fmt.Errorf("write sample text: %w", err)
+		return clipboardSnapshot{}, fmt.Errorf("write temporary paste text: %w", err)
 	}
-	return previous, nil
+	sequence, _, _ := getClipboardSequenceProc.Call()
+	return clipboardSnapshot{text: previous, present: present, sequence: uint32(sequence)}, nil
 }
 
-func (nativePasteOps) restore(owner uintptr, text string) error {
+func (nativePasteOps) restore(owner uintptr, snapshot clipboardSnapshot) (bool, error) {
 	if err := openClipboard(owner); err != nil {
-		return err
+		return false, err
 	}
 	defer closeClipboard()
-	return writeUnicodeClipboard(text)
+	sequence, _, _ := getClipboardSequenceProc.Call()
+	currentOwner, _, _ := getClipboardOwnerProc.Call()
+	if uint32(sequence) != snapshot.sequence || currentOwner != owner {
+		return false, nil
+	}
+	return true, restoreUnicodeClipboard(snapshot.text, snapshot.present)
 }
 
 func (nativePasteOps) focus(target uintptr) error {
@@ -95,7 +102,7 @@ func (nativePasteOps) focus(target uintptr) error {
 	return nil
 }
 
-func (nativePasteOps) sendCtrlV() error {
+func (nativePasteOps) sendCtrlV() (bool, error) {
 	inputs := [4]input{{Type: inputKeyboard}, {Type: inputKeyboard}, {Type: inputKeyboard}, {Type: inputKeyboard}}
 	inputs[0].setKey(virtualKeyCtrl, 0)
 	inputs[1].setKey(virtualKeyV, 0)
@@ -113,9 +120,9 @@ func (nativePasteOps) sendCtrlV() error {
 		if callErr == syscall.Errno(0) {
 			callErr = errors.New("injected input was incomplete")
 		}
-		return fmt.Errorf("SendInput inserted %d of %d events: %w", r, len(inputs), callErr)
+		return false, fmt.Errorf("SendInput inserted an incomplete event sequence: %w", callErr)
 	}
-	return nil
+	return true, nil
 }
 
 type input struct {
@@ -149,35 +156,62 @@ func closeClipboard() {
 }
 
 func readUnicodeClipboard() (string, error) {
+	text, present, err := readUnicodeClipboardState()
+	if err != nil {
+		return "", err
+	}
+	if !present {
+		return "", nil
+	}
+	return text, nil
+}
+
+func readUnicodeClipboardState() (string, bool, error) {
 	var format uintptr
+	present := false
 	for {
 		format, _, _ = enumClipboardProc.Call(format)
 		if format == 0 {
 			break
 		}
 		if format != cfUnicodeText {
-			return "", errors.New("clipboard contains formats this prototype cannot preserve; it was left unchanged")
+			return "", false, errors.New("clipboard contains formats this adapter cannot preserve; it was left unchanged")
 		}
+		present = true
+	}
+	if !present {
+		return "", false, nil
 	}
 	r, _, callErr := isClipboardFormatProc.Call(cfUnicodeText)
 	if r == 0 {
-		return "", errors.New("clipboard does not contain plain Unicode text; it was left unchanged")
+		return "", false, errors.New("clipboard does not contain plain Unicode text; it was left unchanged")
 	}
 	handle, _, callErr := getClipboardDataProc.Call(cfUnicodeText)
 	if handle == 0 {
-		return "", nativeCallError("GetClipboardData", callErr)
+		return "", false, nativeCallError("GetClipboardData", callErr)
 	}
 	size, _, callErr := globalSizeProc.Call(handle)
 	if size < 2 {
-		return "", nativeCallError("GlobalSize clipboard text", callErr)
+		return "", false, nativeCallError("GlobalSize clipboard text", callErr)
 	}
 	ptr, _, callErr := globalLockProc.Call(handle)
 	if ptr == 0 {
-		return "", nativeCallError("GlobalLock clipboard text", callErr)
+		return "", false, nativeCallError("GlobalLock clipboard text", callErr)
 	}
 	defer globalUnlockProc.Call(handle)
 	data := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), size/2)
-	return string(utf16.Decode(data[:utf16Length(data)])), nil
+	return string(utf16.Decode(data[:utf16Length(data)])), true, nil
+}
+
+func restoreUnicodeClipboard(text string, present bool) error {
+	if present {
+		return writeUnicodeClipboard(text)
+	}
+	r, _, callErr := emptyClipboardProc.Call()
+	if r == 0 {
+		return nativeCallError("EmptyClipboard prior empty state", callErr)
+	}
+	return nil
 }
 
 func utf16Length(data []uint16) int {

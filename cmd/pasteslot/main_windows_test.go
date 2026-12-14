@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -25,6 +26,9 @@ type testHotkeyRuntime struct {
 func (f *testHotkeyRuntime) Events() <-chan platform.Event                  { return f.events }
 func (f *testHotkeyRuntime) Rebind(platform.Action, platform.Binding) error { return nil }
 func (f *testHotkeyRuntime) Remove(platform.Action) error                   { return nil }
+func (f *testHotkeyRuntime) PasteText(context.Context, contract.TargetToken, string) (contract.PasteResult, error) {
+	return contract.PasteResult{TextDelivered: true, ClipboardRestored: true}, nil
+}
 func (f *testHotkeyRuntime) Close() error {
 	f.closed = true
 	if f.order != nil {
