@@ -86,6 +86,7 @@ The following abbreviated JSON shows the version 1 field names and the first def
 - Tray menu provides Open Settings, show/hide or open popup as appropriate, Start on Login toggle where supported, and Quit.
 - Settings permit editing slot name/text/key, shortcuts, overwrite confirmation, theme where supported, and startup behavior where supported.
 - Tray and settings actions must reflect actual platform capability; unsupported actions are disabled with an explanation.
+- On Windows, Start on Login manages a product-owned value in the current user's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` key. Settings and app status shown after a tray action are based on the value read from Windows, not only the JSON preference. Windows may delay starting Run-key applications after sign-in; registration does not guarantee an exact launch time. If the executable is moved or the registered command points elsewhere, surface that mismatch and require an explicit repair or removal.
 
 ### Privacy and security
 

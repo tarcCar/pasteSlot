@@ -80,6 +80,8 @@ func runOwned() error {
 		firstRun = false
 		loadStatus = "Configuration could not be loaded; using defaults for this session. " + loadErr.Error()
 	}
+	startupManager := platform.NewStartupManager()
+	startupState, startupStateErr := startupManager.State(context.Background())
 
 	return withPlatformResources(
 		func() (hotkeyRuntime, error) { return platform.Start() },
@@ -87,7 +89,7 @@ func runOwned() error {
 			return startTrayWithNotice(func() (trayRuntime, error) { return platform.StartTray() }, platform.ShowMessageBox)
 		},
 		func(hotkeys hotkeyRuntime, tray trayRuntime) error {
-			startup := []string{fmt.Sprintf("Configuration path: %s", configPath)}
+			startupMessages := []string{fmt.Sprintf("Configuration path: %s", configPath)}
 			if firstRun {
 				if windowsSaveAcceptancePassed {
 					loadStatus = fmt.Sprintf("First-run defaults ready (%d slots); save capture is enabled for the Windows acceptance run.", len(initialConfig.Slots))
@@ -95,9 +97,10 @@ func runOwned() error {
 					loadStatus = fmt.Sprintf("First-run defaults ready (%d slots); selected-text saving is unavailable until Windows native acceptance is complete.", len(initialConfig.Slots))
 				}
 			}
-			startup = append(startup, loadStatus)
+			startupMessages = append(startupMessages, loadStatus)
+			startupMessages = append(startupMessages, startupStateMessage(startupState, startupStateErr))
 			activeShortcuts, shortcutStatuses := registerConfiguredShortcuts(hotkeys, initialConfig)
-			startup = append(startup, shortcutStatuses...)
+			startupMessages = append(startupMessages, shortcutStatuses...)
 			coordinator, coordinatorErr := appcore.NewCoordinator(initialConfig)
 			if coordinatorErr != nil {
 				return coordinatorErr
@@ -106,10 +109,12 @@ func runOwned() error {
 			return ui.Run("com.pasteslot.app", func(app ui.App) ui.RootView {
 				lastAction := ui.MakeState("Choose a mode to open the shared slot list.")
 				settingsVisible := ui.MakeState(false)
+				startupTogglePending := ui.MakeState(false)
 				popupVisible := ui.MakeState(false)
 				clipboardConsentVisible := ui.MakeState(false)
 				overwriteVisible := ui.MakeState(false)
 				workflowRevision := ui.MakeState(uint64(0))
+				settingsCheckGeneration := uint64(0)
 				var pasteTarget contract.TargetToken
 				var saveTarget contract.TargetToken
 				saveClipboardMayHaveChanged := false
@@ -117,68 +122,114 @@ func runOwned() error {
 				refreshWorkflow := func() { workflowRevision.Update(func(value uint64) uint64 { return value + 1 }) }
 				var settingsView ui.View = ui.Label("Open Settings to edit slots and shortcuts.")
 				showSettings := func() {
+					if startupTogglePending.Get() {
+						lastAction.Set("Wait for the Start on login update before opening Settings.")
+						return
+					}
 					if settingsVisible.Get() {
 						return
 					}
+					settingsVisible.Set(true)
+					settingsCheckGeneration++
+					generation := settingsCheckGeneration
 					if loadErr != nil {
 						settingsView = ui.Label("Settings are unavailable until the configuration file is repaired. The original file was left untouched.")
-						settingsVisible.Set(true)
 						lastAction.Set("Settings opened.")
 						return
 					}
-					session, settingsErr := pasteui.NewSettingsSession(coordinator.State().Config, nil)
-					if settingsErr != nil {
-						settingsView = ui.Label("Settings are unavailable because configuration could not be initialized.")
-						settingsVisible.Set(true)
-						lastAction.Set("Settings opened.")
-						return
-					}
-					fields := pasteui.NewSettingsFields(coordinator.State().Config)
-					view, settingsErr := pasteui.SettingsAsync(session, fields, func() {
-						settingsVisible.Set(false)
-					}, func(candidate config.Config, complete func(bool, string)) {
-						runAsyncWithUI(app.Post,
-							func() (string, error) {
-								err := updateConfigAndShortcuts(candidate, activeShortcuts, hotkeys, func(cfg config.Config) error {
-									return persistence.SaveConfig(configPath, cfg)
-								})
-								if err == nil {
-									return "Settings saved and shortcuts updated.", nil
-								}
-								if errors.Is(err, platform.ErrShortcutConflict) {
-									if errors.Is(err, errShortcutRollback) {
-										return "Shortcut conflict; one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the conflict.", err
-									}
-									return "Shortcut conflict. Previous settings remain active; choose another chord and retry.", err
-								}
-								if errors.Is(err, errShortcutRollback) {
-									return "Settings update failed and one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the issue.", err
-								}
-								return "Settings could not be applied. Previous settings remain active; check the shortcut and storage settings, then retry.", err
-							},
-							func(message string, err error) {
-								if err == nil {
-									if updated, updateErr := appcore.NewCoordinator(candidate); updateErr == nil {
-										coordinator = updated
-									}
-								}
-								complete(err == nil, message)
-								lastAction.Set(message)
-							},
-						)
-					})
-					if settingsErr != nil {
-						settingsView = ui.Label("Settings view could not be created.")
-					} else {
-						settingsView = view
-					}
-					settingsVisible.Set(true)
-					lastAction.Set("Settings opened.")
+					settingsView = ui.Label("Checking Windows startup state…")
+					runAsyncWithUI(app.Post,
+						func() (contract.StartupState, error) {
+							return startupManager.State(context.Background())
+						},
+						func(observed contract.StartupState, observeErr error) {
+							if generation != settingsCheckGeneration || !settingsVisible.Get() {
+								return
+							}
+							cfg := coordinator.State().Config
+							session, settingsErr := pasteui.NewSettingsSession(cfg, nil)
+							if settingsErr != nil {
+								settingsView = ui.Label("Settings are unavailable because configuration could not be initialized.")
+								lastAction.Set("Settings opened.")
+								return
+							}
+							var fields *pasteui.SettingsFields
+							if observeErr != nil {
+								fields = pasteui.NewSettingsFieldsWithStartupUnavailable(cfg, startupStateReadFailureMessage())
+							} else {
+								fields = pasteui.NewSettingsFieldsWithStartup(cfg, observed.Enabled, observed.Registered && !observed.Enabled)
+							}
+							view, settingsErr := pasteui.SettingsAsync(session, fields, func() {
+								settingsCheckGeneration++
+								settingsVisible.Set(false)
+							}, func(candidate config.Config, complete func(bool, string)) {
+								startupChanged := fields.StartupChanged
+								runAsyncWithUI(app.Post,
+									func() (string, error) {
+										err := updateConfigAndShortcutsAndStartup(context.Background(), candidate, activeShortcuts, hotkeys, startupManager, startupChanged, func(cfg config.Config) error {
+											return persistence.SaveConfig(configPath, cfg)
+										})
+										if err == nil {
+											message := "Settings saved and shortcuts updated."
+											if startupChanged {
+												state := "disabled"
+												if candidate.Settings.StartOnLogin {
+													state = "enabled"
+												}
+												message += " Start on login is " + state + "."
+											}
+											return message, nil
+										}
+										if errors.Is(err, platform.ErrShortcutConflict) {
+											if errors.Is(err, errShortcutRollback) {
+												return "Shortcut conflict; one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the conflict.", err
+											}
+											return "Shortcut conflict. Previous settings remain active; choose another chord and retry.", err
+										}
+										if errors.Is(err, errStartupRollback) || errors.Is(err, platform.ErrStartupRollback) {
+											return "Settings could not be saved and the Start on login state could not be restored. Reopen Settings to check the actual state.", err
+										}
+										if errors.Is(err, platform.ErrStartupCommandTooLong) {
+											return startupCommandTooLongMessage(), err
+										}
+										if startupChanged && errors.Is(err, contract.ErrStartupFailed) {
+											return "Windows could not verify the Start on login change. The actual state is unknown; reopen Settings to check it.", err
+										}
+										if startupChanged {
+											return "Start on login could not be changed. Your settings draft remains available to retry.", err
+										}
+										if errors.Is(err, errShortcutRollback) {
+											return "Settings update failed and one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the issue.", err
+										}
+										return "Settings could not be applied. Previous settings remain active; check the shortcut and storage settings, then retry.", err
+									},
+									func(message string, err error) {
+										if err == nil {
+											if updated, updateErr := appcore.NewCoordinator(candidate); updateErr == nil {
+												coordinator = updated
+											}
+										}
+										complete(err == nil, message)
+										lastAction.Set(message)
+									},
+								)
+							})
+							if settingsErr != nil {
+								settingsView = ui.Label("Settings view could not be created.")
+							} else {
+								settingsView = view
+							}
+							lastAction.Set("Settings opened.")
+						})
 				}
-				if len(startup) != 0 {
-					lastAction.Set(strings.Join(startup, " | "))
+				if len(startupMessages) != 0 {
+					lastAction.Set(strings.Join(startupMessages, " | "))
 				}
 				openPaste := func(target contract.TargetToken) {
+					if startupTogglePending.Get() {
+						lastAction.Set("Wait for the Start on login update before opening the paste popup.")
+						return
+					}
 					if settingsVisible.Get() {
 						lastAction.Set("Close Settings before opening the paste popup.")
 						return
@@ -258,6 +309,10 @@ func runOwned() error {
 				var selectSaveSlot func(string)
 				var persistSave func(appcore.Effect)
 				openSave := func(target contract.TargetToken) {
+					if startupTogglePending.Get() {
+						lastAction.Set("Wait for the Start on login update before opening the save popup.")
+						return
+					}
 					if settingsVisible.Get() {
 						lastAction.Set("Close Settings before saving selected text.")
 						return
@@ -559,6 +614,57 @@ func runOwned() error {
 								},
 							)
 						},
+						toggleStartup: func() {
+							if startupTogglePending.Get() {
+								lastAction.Set("A Start on login update is already in progress.")
+								return
+							}
+							if settingsVisible.Get() || popupVisible.Get() || clipboardConsentVisible.Get() || overwriteVisible.Get() {
+								lastAction.Set("Finish or cancel the active workflow before changing Start on login.")
+								return
+							}
+							current := coordinator.State().Config
+							startupTogglePending.Set(true)
+							runAsyncWithUI(app.Post,
+								func() (startupToggleResult, error) {
+									return toggleStartupAndPersist(context.Background(), current, activeShortcuts, hotkeys, startupManager, func(cfg config.Config) error {
+										return persistence.SaveConfig(configPath, cfg)
+									})
+								},
+								func(result startupToggleResult, err error) {
+									startupTogglePending.Set(false)
+									if err != nil {
+										if errors.Is(err, platform.ErrStartupCommandTooLong) {
+											lastAction.Set(startupCommandTooLongMessage())
+											return
+										}
+										if result.committed {
+											if updated, updateErr := appcore.NewCoordinator(result.config); updateErr == nil {
+												coordinator = updated
+											}
+										}
+										if result.known {
+											prefix := "Start on login change failed. "
+											if result.committed {
+												prefix = "Settings were saved, but startup state could not be confirmed. "
+											}
+											lastAction.Set(prefix + startupStateMessage(result.state, nil))
+										} else {
+											if result.committed {
+												lastAction.Set("Settings were saved, but Start on login state is unknown. Open Settings to check it.")
+											} else {
+												lastAction.Set("Start on login state is unknown. Open Settings to check it; no success was reported.")
+											}
+										}
+										return
+									}
+									if updated, updateErr := appcore.NewCoordinator(result.config); updateErr == nil {
+										coordinator = updated
+									}
+									lastAction.Set(startupStateMessage(result.state, nil))
+								},
+							)
+						},
 						quit: app.Quit,
 					})
 				})
@@ -670,9 +776,10 @@ func withPlatformResources(
 }
 
 type trayActionHandlers struct {
-	openSettings func()
-	openPaste    func()
-	quit         func()
+	openSettings  func()
+	openPaste     func()
+	toggleStartup func()
+	quit          func()
 }
 
 func bridgeTrayEvents(events <-chan contract.TrayEvent, post func(func()), route func(contract.TrayAction)) {
@@ -692,11 +799,36 @@ func routeTrayAction(action contract.TrayAction, handlers trayActionHandlers) {
 		if handlers.openPaste != nil {
 			handlers.openPaste()
 		}
+	case contract.TrayToggleStartup:
+		if handlers.toggleStartup != nil {
+			handlers.toggleStartup()
+		}
 	case contract.TrayQuit:
 		if handlers.quit != nil {
 			handlers.quit()
 		}
 	}
+}
+
+func startupStateMessage(state contract.StartupState, err error) string {
+	if err != nil {
+		return startupStateReadFailureMessage()
+	}
+	if state.Enabled {
+		return "Start on login is enabled for this executable. Windows may delay starting it after sign-in."
+	}
+	if state.Registered {
+		return "A Start on login entry exists for a different executable. Open Settings to replace or remove it."
+	}
+	return "Start on login is disabled."
+}
+
+func startupStateReadFailureMessage() string {
+	return "Start on login state is unknown because Windows could not be read. Open Settings to retry; PasteSlot will not assume a state."
+}
+
+func startupCommandTooLongMessage() string {
+	return "Windows cannot register this executable at the current path because the Run command exceeds 260 characters. Move PasteSlot to a shorter path and try again; an existing startup entry can still be removed."
 }
 
 func showBuildInfo(display func(title, message string) error) error {
