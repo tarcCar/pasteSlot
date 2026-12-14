@@ -126,9 +126,11 @@ func run() error {
 						app.Post(func() { lastAction.Set("A save capture is already in progress.") })
 						continue
 					}
-					go func() {
-						text, err := platform.CopySelectedText(event.Target)
-						app.Post(func() {
+					runAsyncWithUI(app.Post,
+						func() (string, error) {
+							return platform.CopySelectedText(event.Target)
+						},
+						func(text string, err error) {
 							currentTarget = event.Target
 							if err != nil {
 								cancelCapturedSave(&capturedText)
@@ -144,8 +146,8 @@ func run() error {
 								return
 							}
 							lastAction.Set("Fresh selected text captured. Choose an empty slot or confirm replacement.")
-						})
-					}()
+						},
+					)
 					continue
 				}
 				app.Post(func() {
@@ -244,16 +246,18 @@ func slotMenu(app ui.App, mode string, state sampleMenuState) []*ui.MenuItemView
 				}
 				slotName, slotText := snapshotSlotForPaste(slot)
 				state.lastAction.Set("Pasting the " + slotName + " sample slot.")
-				go func() {
-					err := platform.PasteText(target, slotText)
-					app.Post(func() {
+				runAsyncWithUI(app.Post,
+					func() (struct{}, error) {
+						return struct{}{}, platform.PasteText(target, slotText)
+					},
+					func(_ struct{}, err error) {
 						if err != nil {
 							state.lastAction.Set("Paste failed: " + err.Error())
 							return
 						}
 						state.lastAction.Set("Pasted the " + slotName + " sample slot; previous plain-text clipboard contents were restored.")
-					})
-				}()
+					},
+				)
 			}))
 			continue
 		}
@@ -305,4 +309,13 @@ func cancelCapturedSave(captured *string) {
 	if captured != nil {
 		*captured = ""
 	}
+}
+
+// runAsyncWithUI runs potentially blocking work away from the UI thread and
+// delivers its result through the supplied asynchronous UI dispatcher.
+func runAsyncWithUI[T any](post func(func()), operation func() (T, error), complete func(T, error)) {
+	go func() {
+		result, err := operation()
+		post(func() { complete(result, err) })
+	}()
 }
