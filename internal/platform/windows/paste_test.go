@@ -116,6 +116,27 @@ func newTestForeground(paste pasteOps) (*ForegroundAdapter, *fakeForegroundOps) 
 	return newForegroundAdapterWithOps(ops, paste), ops
 }
 
+func TestSaveTargetTokenRetainsConfiguredBindingForAsyncCapture(t *testing.T) {
+	foreground, _ := newTestForeground(&fakePasteOps{})
+	oldBinding := Binding{Modifiers: modControl | modShift | modNoRepeat, Key: 'C'}
+	token, err := foreground.saveTokenFor(42, oldBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A settings rebind after the hotkey event must not change the chord whose
+	// keys the asynchronous capture releases.
+	newBinding := Binding{Modifiers: modAlt | modNoRepeat, Key: 0x77}
+	if got, ok := foreground.takeSaveBinding(token); !ok || got != oldBinding {
+		t.Fatalf("captured binding = %+v, %v; want event-time binding %+v", got, ok, oldBinding)
+	}
+	if _, ok := foreground.takeSaveBinding(token); ok {
+		t.Fatal("save binding was not consumed after one capture attempt")
+	}
+	if got, ok := foreground.takeSaveBinding(platform.TargetToken("another-token")); ok || got == newBinding {
+		t.Fatalf("unrelated token unexpectedly carried binding %+v", got)
+	}
+}
+
 func runPaste(ctx context.Context, ops pasteOps, target uintptr, wait func(context.Context) error) (platform.PasteResult, error) {
 	return pasteWithContext(ctx, ops, target, "sample text", wait, nil)
 }

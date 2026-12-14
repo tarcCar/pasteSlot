@@ -50,14 +50,15 @@ func captureHotkeyTarget(action Action, capture func() (platform.TargetToken, er
 
 // Adapter owns global hotkey registrations on a dedicated Windows message thread.
 type Adapter struct {
-	queue      messageQueue
-	native     registrar
-	requests   sync.Map
-	nextReq    atomic.Uint64
-	events     chan Event
-	done       chan struct{}
-	ready      chan error
-	foreground *ForegroundAdapter
+	queue            messageQueue
+	native           registrar
+	requests         sync.Map
+	nextReq          atomic.Uint64
+	events           chan Event
+	done             chan struct{}
+	ready            chan error
+	foreground       *ForegroundAdapter
+	foregroundWindow func() uintptr
 
 	closeMu  sync.Mutex
 	closeErr error
@@ -97,13 +98,20 @@ func Start() (*Adapter, error) {
 }
 
 func startAdapter(queue messageQueue, native registrar) (*Adapter, error) {
+	return startAdapterWithForeground(queue, native, NewForegroundAdapter(), func() uintptr {
+		return uintptr(winapi.GetForegroundWindow())
+	})
+}
+
+func startAdapterWithForeground(queue messageQueue, native registrar, foreground *ForegroundAdapter, foregroundWindow func() uintptr) (*Adapter, error) {
 	a := &Adapter{
-		queue:      queue,
-		native:     native,
-		events:     make(chan Event, 16),
-		done:       make(chan struct{}),
-		ready:      make(chan error, 1),
-		foreground: NewForegroundAdapter(),
+		queue:            queue,
+		native:           native,
+		events:           make(chan Event, 16),
+		done:             make(chan struct{}),
+		ready:            make(chan error, 1),
+		foreground:       foreground,
+		foregroundWindow: foregroundWindow,
 	}
 	go a.messageThread()
 	if err := <-a.ready; err != nil {
@@ -225,8 +233,14 @@ func (a *Adapter) messageThread() {
 		switch msg.message {
 		case wmHotkey:
 			if action, ok := registry.actionForID(int(msg.wParam)); ok {
-				hwnd := uintptr(winapi.GetForegroundWindow())
-				event := captureHotkeyTarget(action, func() (platform.TargetToken, error) { return a.foreground.tokenFor(hwnd) })
+				hwnd := a.foregroundWindow()
+				captureTarget := func() (platform.TargetToken, error) { return a.foreground.tokenFor(hwnd) }
+				if action == Save {
+					if binding, registered := registry.bindingForAction(Save); registered {
+						captureTarget = func() (platform.TargetToken, error) { return a.foreground.saveTokenFor(hwnd, binding) }
+					}
+				}
+				event := captureHotkeyTarget(action, captureTarget)
 				select {
 				case a.events <- event:
 				default:

@@ -462,6 +462,39 @@ func newTestAdapter(t *testing.T) (*Adapter, *fakeMessageQueue, *fakeRegistrar) 
 	return adapter, queue, native
 }
 
+func TestAdapterSaveHotkeyTokenCarriesRegisteredBinding(t *testing.T) {
+	queue := &fakeMessageQueue{messages: make(chan queuedMessage, 16), posts: make(chan message, 16)}
+	native := newFakeRegistrar()
+	foreground, _ := newTestForeground(&fakePasteOps{})
+	adapter, err := startAdapterWithForeground(queue, native, foreground, func() uintptr { return 42 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue.adapter = adapter
+	t.Cleanup(func() { _ = adapter.Close() })
+
+	binding := Binding{Modifiers: modAlt | modNoRepeat, Key: 0x77}
+	if err := adapter.Rebind(Save, binding); err != nil {
+		t.Fatal(err)
+	}
+	var registeredID int
+	for id := range native.active {
+		registeredID = id
+	}
+	queue.emitHotkey(registeredID)
+	select {
+	case event := <-adapter.Events():
+		if event.Action != Save || event.Target == "" {
+			t.Fatalf("save event = %+v", event)
+		}
+		if got, ok := foreground.takeSaveBinding(event.Target); !ok || got != binding {
+			t.Fatalf("event token binding = %+v, %v; want registered binding %+v", got, ok, binding)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("adapter did not deliver save hotkey event")
+	}
+}
+
 type queuedMessage struct {
 	message message
 	ok      bool
