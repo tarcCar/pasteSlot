@@ -12,19 +12,22 @@ import (
 )
 
 type fakeCopyCaptureOps struct {
-	calls           []string
-	target          uintptr
-	previous        string
-	previousPresent bool
-	captured        string
-	current         uint32
-	targetPID       uint32
-	ownerPID        uint32
-	changed         bool
-	advanceSequence bool
-	fail            string
-	waitError       error
-	onWait          func(context.Context)
+	calls                   []string
+	target                  uintptr
+	previous                string
+	previousPresent         bool
+	captured                string
+	current                 uint32
+	targetPID               uint32
+	ownerPID                uint32
+	changed                 bool
+	advanceSequence         bool
+	changeDuringSnapshot    bool
+	changeSequenceAfterRead bool
+	changeOwnerAfterRead    bool
+	fail                    string
+	waitError               error
+	onWait                  func(context.Context)
 }
 
 func (f *fakeCopyCaptureOps) createListener() (uintptr, func(), error) {
@@ -38,6 +41,9 @@ func (f *fakeCopyCaptureOps) snapshotClipboard(owner uintptr) (string, bool, err
 	}
 	if f.fail == "snapshot" {
 		return "", false, errors.New("unsupported clipboard")
+	}
+	if f.changeDuringSnapshot {
+		f.current++
 	}
 	return f.previous, f.previousPresent, nil
 }
@@ -83,25 +89,38 @@ func (f *fakeCopyCaptureOps) waitForChange(ctx context.Context, before uint32, t
 	}
 	return f.changed, nil
 }
-func (f *fakeCopyCaptureOps) readClipboard(owner uintptr) (string, error) {
+func (f *fakeCopyCaptureOps) readClipboard(owner uintptr, sequence, processID uint32) (string, error) {
 	f.calls = append(f.calls, "read")
+	if f.current != sequence || f.ownerPID != processID {
+		return "", errCaptureStale
+	}
 	if owner != 99 {
 		return "", errors.New("bad owner")
 	}
 	if f.fail == "read" {
 		return "", errors.New("unavailable")
 	}
-	return f.captured, nil
+	text := f.captured
+	if f.changeSequenceAfterRead {
+		f.current++
+	}
+	if f.changeOwnerAfterRead {
+		f.ownerPID = processID + 1
+	}
+	return text, nil
 }
-func (f *fakeCopyCaptureOps) restoreClipboard(owner uintptr, text string, present bool) error {
+func (f *fakeCopyCaptureOps) restoreClipboard(owner uintptr, text string, present bool, sequence, processID uint32) (bool, error) {
 	f.calls = append(f.calls, "restore")
 	if owner != 99 || text != f.previous || present != f.previousPresent {
-		return errors.New("bad snapshot")
+		return false, errors.New("bad snapshot")
+	}
+	if f.current != sequence || f.ownerPID != processID {
+		return false, nil
 	}
 	if f.fail == "restore" {
-		return errors.New("unavailable")
+		return false, errors.New("unavailable")
 	}
-	return nil
+	return true, nil
 }
 
 func freshCopyOps() *fakeCopyCaptureOps {
@@ -123,9 +142,74 @@ func TestCopySelectedTextAcceptsFreshTextAndRestoresClipboard(t *testing.T) {
 	if ops.target != 7 {
 		t.Fatalf("copy target = %d, want 7", ops.target)
 	}
-	want := []string{"listener", "snapshot", "target-pid", "sequence", "copy", "wait", "sequence", "owner-pid", "read", "restore", "close-listener"}
+	want := []string{"listener", "sequence", "snapshot", "sequence", "target-pid", "sequence", "copy", "wait", "sequence", "owner-pid", "sequence", "read", "restore", "close-listener"}
 	if !reflect.DeepEqual(ops.calls, want) {
 		t.Fatalf("calls = %v, want %v", ops.calls, want)
+	}
+}
+
+func TestCopySelectedTextRejectsClipboardChangeDuringSnapshot(t *testing.T) {
+	ops := freshCopyOps()
+	ops.changeDuringSnapshot = true
+	_, _, err := copySelectedText(context.Background(), ops, 7, 2*time.Second)
+	if !errors.Is(err, errCaptureStale) {
+		t.Fatalf("error = %v, want stale clipboard", err)
+	}
+	if containsString(ops.calls, "copy") || containsString(ops.calls, "restore") {
+		t.Fatalf("clipboard changed during snapshot but copy/restore continued: %v", ops.calls)
+	}
+	if ops.calls[len(ops.calls)-1] != "close-listener" {
+		t.Fatalf("listener not cleaned up: %v", ops.calls)
+	}
+}
+
+func TestCopySelectedTextRejectsUnverifiableClipboardSequence(t *testing.T) {
+	ops := freshCopyOps()
+	ops.current = 0
+	_, _, err := copySelectedText(context.Background(), ops, 7, 2*time.Second)
+	if !errors.Is(err, errCaptureUnsupported) {
+		t.Fatalf("error = %v, want unsupported clipboard state", err)
+	}
+	if containsString(ops.calls, "snapshot") || containsString(ops.calls, "copy") || containsString(ops.calls, "restore") {
+		t.Fatalf("capture continued without a verifiable sequence: %v", ops.calls)
+	}
+}
+
+func TestCopySelectedTextSkipsRestoreAfterNewClipboardWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		changeSequence, changeOwner bool
+	}{
+		{name: "new sequence, same owner", changeSequence: true},
+		{name: "new owner", changeOwner: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ops := freshCopyOps()
+			ops.changeSequenceAfterRead = tc.changeSequence
+			ops.changeOwnerAfterRead = tc.changeOwner
+			got, restored, err := copySelectedText(context.Background(), ops, 7, 2*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != "selected text" {
+				t.Fatalf("captured text = %q", got)
+			}
+			if restored {
+				t.Fatal("newer clipboard write was reported as restored")
+			}
+			if tc.changeSequence && (ops.current != 43 || ops.ownerPID != ops.targetPID) {
+				t.Fatalf("new sequence was changed during skipped restore: sequence=%d owner=%d", ops.current, ops.ownerPID)
+			}
+			if tc.changeOwner && (ops.current != 42 || ops.ownerPID != ops.targetPID+1) {
+				t.Fatalf("new owner was changed during skipped restore: sequence=%d owner=%d", ops.current, ops.ownerPID)
+			}
+			if !containsString(ops.calls, "restore") {
+				t.Fatalf("conditional restore was not attempted: %v", ops.calls)
+			}
+			if ops.calls[len(ops.calls)-1] != "close-listener" {
+				t.Fatalf("listener not cleaned up: %v", ops.calls)
+			}
+		})
 	}
 }
 
@@ -199,11 +283,11 @@ func TestCopySelectedTextRejectsUnrelatedClipboardWriter(t *testing.T) {
 func TestCopySelectedTextRestoresClipboardForEmptyStateAndEmptyCapture(t *testing.T) {
 	ops := freshCopyOps()
 	ops.previous, ops.previousPresent, ops.captured = "", false, ""
-	_, _, err := copySelectedText(context.Background(), ops, 7, 2*time.Second)
+	_, restored, err := copySelectedText(context.Background(), ops, 7, 2*time.Second)
 	if err == nil || !strings.Contains(err.Error(), "no selected text") {
 		t.Fatalf("error = %v", err)
 	}
-	if !containsString(ops.calls, "restore") {
+	if !containsString(ops.calls, "restore") || !restored {
 		t.Fatalf("empty clipboard/capture state was not restored: %v", ops.calls)
 	}
 }

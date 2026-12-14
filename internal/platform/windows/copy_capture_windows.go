@@ -44,8 +44,8 @@ type copyCaptureOps interface {
 	clipboardOwnerProcessID() uint32
 	sendCopy(target uintptr) error
 	waitForChange(ctx context.Context, before uint32, timeout time.Duration) (bool, error)
-	readClipboard(owner uintptr) (string, error)
-	restoreClipboard(owner uintptr, text string, present bool) error
+	readClipboard(owner uintptr, sequence, processID uint32) (string, error)
+	restoreClipboard(owner uintptr, text string, present bool, sequence, processID uint32) (bool, error)
 }
 
 func copySelectedText(ctx context.Context, ops copyCaptureOps, target uintptr, timeout time.Duration) (string, bool, error) {
@@ -67,15 +67,26 @@ func copySelectedText(ctx context.Context, ops copyCaptureOps, target uintptr, t
 	}
 	defer closeListener()
 
+	beforeSnapshot := ops.sequence()
+	if beforeSnapshot == 0 {
+		return "", false, errCaptureUnsupported
+	}
 	previous, previousPresent, err := ops.snapshotClipboard(owner)
 	if err != nil {
 		return "", false, fmt.Errorf("clipboard cannot be safely preserved: %w", err)
+	}
+	snapshotSequence := ops.sequence()
+	if snapshotSequence == 0 || snapshotSequence != beforeSnapshot {
+		return "", false, errCaptureStale
 	}
 	targetPID, err := ops.targetProcessID(target)
 	if err != nil {
 		return "", false, fmt.Errorf("copy target is no longer available: %w", err)
 	}
 	before := ops.sequence()
+	if before == 0 || before != snapshotSequence {
+		return "", false, errCaptureStale
+	}
 	if err := ops.sendCopy(target); err != nil {
 		return "", false, fmt.Errorf("request copy from target: %w", err)
 	}
@@ -92,8 +103,15 @@ func copySelectedText(ctx context.Context, ops copyCaptureOps, target uintptr, t
 	if ownerPID := ops.clipboardOwnerProcessID(); ownerPID == 0 || ownerPID != targetPID {
 		return "", false, errCaptureStale
 	}
-	captured, readErr := ops.readClipboard(owner)
-	restoreErr := ops.restoreClipboard(owner, previous, previousPresent)
+	capturedSequence := ops.sequence()
+	if capturedSequence == 0 || capturedSequence == before {
+		return "", false, errCaptureStale
+	}
+	captured, readErr := ops.readClipboard(owner, capturedSequence, targetPID)
+	if errors.Is(readErr, errCaptureStale) {
+		return "", false, errCaptureStale
+	}
+	restored, restoreErr := ops.restoreClipboard(owner, previous, previousPresent, capturedSequence, targetPID)
 	if readErr != nil && restoreErr != nil {
 		return "", false, errors.Join(fmt.Errorf("read freshly copied text: %w", readErr), fmt.Errorf("restore prior clipboard contents: %w", restoreErr))
 	}
@@ -104,9 +122,9 @@ func copySelectedText(ctx context.Context, ops copyCaptureOps, target uintptr, t
 		return "", false, fmt.Errorf("text was captured, but prior clipboard contents could not be restored: %w", restoreErr)
 	}
 	if captured == "" {
-		return "", false, errors.New("copy produced no selected text")
+		return "", restored, errors.New("copy produced no selected text")
 	}
-	return captured, true, nil
+	return captured, restored, nil
 }
 
 func (f *ForegroundAdapter) CaptureSelectedText(ctx context.Context, token platform.TargetToken) (platform.CaptureResult, error) {
@@ -263,27 +281,45 @@ func (o *nativeCopyCaptureOps) waitForChange(ctx context.Context, before uint32,
 	}
 }
 
-func (*nativeCopyCaptureOps) readClipboard(owner uintptr) (string, error) {
+func (o *nativeCopyCaptureOps) readClipboard(owner uintptr, sequence, processID uint32) (string, error) {
 	if err := openClipboard(owner); err != nil {
 		return "", err
 	}
 	defer closeClipboard()
-	return readUnicodeClipboard()
+	if o.sequence() != sequence || o.clipboardOwnerProcessID() != processID {
+		return "", errCaptureStale
+	}
+	text, err := readUnicodeClipboard()
+	if err != nil {
+		return "", err
+	}
+	if o.sequence() != sequence || o.clipboardOwnerProcessID() != processID {
+		return "", errCaptureStale
+	}
+	return text, nil
 }
 
-func (*nativeCopyCaptureOps) restoreClipboard(owner uintptr, text string, present bool) error {
+func (o *nativeCopyCaptureOps) restoreClipboard(owner uintptr, text string, present bool, sequence, processID uint32) (bool, error) {
 	if err := openClipboard(owner); err != nil {
-		return err
+		return false, err
 	}
 	defer closeClipboard()
+	// OpenClipboard excludes other writers. Check while holding it so a newer
+	// clipboard value cannot be overwritten between validation and restoration.
+	if sequence == 0 || o.sequence() != sequence || o.clipboardOwnerProcessID() != processID {
+		return false, nil
+	}
 	if present {
-		return writeUnicodeClipboard(text)
+		if err := writeUnicodeClipboard(text); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	r, _, callErr := emptyClipboardProc.Call()
 	if r == 0 {
-		return nativeCallError("EmptyClipboard prior empty state", callErr)
+		return false, nativeCallError("EmptyClipboard prior empty state", callErr)
 	}
-	return nil
+	return true, nil
 }
 
 func sendCtrlC() error {
