@@ -9,10 +9,10 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"sync/atomic"
 
 	"github.com/golang-gui/goui/gui"
 	"github.com/golang-gui/goui/ui"
+	appcore "pasteslot/internal/app"
 	"pasteslot/internal/buildinfo"
 	"pasteslot/internal/config"
 	"pasteslot/internal/persistence"
@@ -22,29 +22,8 @@ import (
 )
 
 const (
-	pasteMenuWidgetID = "paste-menu-button"
-	saveMenuWidgetID  = "save-menu-button"
-	mainWindowID      = "main"
+	mainWindowID = "main"
 )
-
-type sampleSlot struct {
-	key  string
-	name string
-	text string
-}
-
-var sampleSlots = []sampleSlot{
-	{key: "1", name: "Email address", text: "hello@example.test"},
-	{key: "2", name: "Meeting link", text: "https://example.test/meeting"},
-	{key: "3", name: "Empty sample slot"},
-}
-
-type sampleMenuState struct {
-	lastAction *ui.State[string]
-	target     *contract.TargetToken
-	captured   *string
-	paster     contract.TextPaster
-}
 
 func main() {
 	if err := run(); err != nil {
@@ -93,7 +72,7 @@ func runOwned() error {
 		return err
 	}
 	initialConfig, firstRun, loadErr := persistence.LoadConfig(configPath)
-	loadStatus := "Configuration parsed and validated; the popup still uses prototype sample slots."
+	loadStatus := "Configuration parsed and validated."
 	if loadErr != nil {
 		// Keep the invalid source available for recovery. Defaults are used only
 		// for this prototype session and are never written over the file here.
@@ -110,19 +89,21 @@ func runOwned() error {
 		func(hotkeys hotkeyRuntime, tray trayRuntime) error {
 			startup := []string{fmt.Sprintf("Configuration path: %s", configPath)}
 			if firstRun {
-				loadStatus = fmt.Sprintf("First-run defaults ready (%d slots); saving is not implemented yet.", len(initialConfig.Slots))
+				loadStatus = fmt.Sprintf("First-run defaults ready (%d slots); selected-text saving is unavailable until task 3.7.", len(initialConfig.Slots))
 			}
 			startup = append(startup, loadStatus)
 			activeShortcuts, shortcutStatuses := registerConfiguredShortcuts(hotkeys, initialConfig)
 			startup = append(startup, shortcutStatuses...)
+			coordinator, coordinatorErr := appcore.NewCoordinator(initialConfig)
+			if coordinatorErr != nil {
+				return coordinatorErr
+			}
 
 			return ui.Run("com.pasteslot.app", func(app ui.App) ui.RootView {
 				lastAction := ui.MakeState("Choose a mode to open the shared slot list.")
 				settingsVisible := ui.MakeState(false)
-				var currentTarget contract.TargetToken
-				var capturedText string
-				var saveBusy atomic.Bool
-				state := sampleMenuState{lastAction: &lastAction, target: &currentTarget, captured: &capturedText, paster: hotkeys}
+				popupVisible := ui.MakeState(false)
+				var pasteTarget contract.TargetToken
 				var settingsView ui.View
 				if loadErr != nil {
 					settingsView = ui.Label("Settings are unavailable until the configuration file is repaired. The original file was left untouched.")
@@ -153,6 +134,11 @@ func runOwned() error {
 									return "Settings could not be applied. Previous settings remain active; check the shortcut and storage settings, then retry.", err
 								},
 								func(message string, err error) {
+									if err == nil {
+										if updated, updateErr := appcore.NewCoordinator(candidate); updateErr == nil {
+											coordinator = updated
+										}
+									}
 									complete(err == nil, message)
 									lastAction.Set(message)
 								},
@@ -166,11 +152,75 @@ func runOwned() error {
 				if len(startup) != 0 {
 					lastAction.Set(strings.Join(startup, " | "))
 				}
-				clearCaptureAfterMenuClose := func() {
-					app.Post(func() {
-						cancelCapturedSave(&capturedText)
-						saveBusy.Store(false)
-					})
+				openPaste := func(target contract.TargetToken) {
+					if err := beginPasteWorkflow(coordinator, target); err != nil {
+						if errors.Is(err, errPasteTargetMissing) {
+							lastAction.Set("Paste shortcut received no usable foreground target.")
+						} else {
+							lastAction.Set("A paste operation is already active.")
+						}
+						return
+					}
+					pasteTarget = target
+					settingsVisible.Set(false)
+					popupVisible.Set(true)
+					if window := app.FindWindow(mainWindowID); window != nil {
+						if err := window.Show(); err != nil {
+							_ = coordinator.Dispatch(appcore.Cancel{})
+							pasteTarget = ""
+							popupVisible.Set(false)
+							lastAction.Set("Paste popup could not be shown.")
+							return
+						}
+					}
+					lastAction.Set("Choose a configured slot to paste.")
+				}
+				cancelPaste := func() {
+					if err := cancelPasteWorkflow(coordinator); err != nil {
+						return
+					}
+					target := pasteTarget
+					pasteTarget = ""
+					popupVisible.Set(false)
+					lastAction.Set("Paste canceled; the target and clipboard were not changed.")
+					if window := app.FindWindow(mainWindowID); window != nil {
+						window.RequestState(gui.WindowStateHidden)
+					}
+					runAsyncWithUI(app.Post,
+						func() (struct{}, error) { return struct{}{}, hotkeys.Restore(context.Background(), target) },
+						func(_ struct{}, err error) {
+							if err != nil {
+								lastAction.Set("Paste canceled; Windows could not return focus to the previous target.")
+							}
+						},
+					)
+				}
+				selectPasteSlot := func(slotID string) {
+					effect, err := selectPasteEffect(coordinator, slotID)
+					if err != nil {
+						lastAction.Set("That slot is unavailable for pasting.")
+						return
+					}
+					target := pasteTarget
+					pasteTarget = ""
+					popupVisible.Set(false)
+					name := slotName(coordinator.State().Config, effect.SlotID)
+					lastAction.Set("Pasting the " + name + ".")
+					if window := app.FindWindow(mainWindowID); window != nil {
+						window.RequestState(gui.WindowStateHidden)
+					}
+					runAsyncWithUI(app.Post,
+						func() (contract.PasteResult, error) {
+							return hotkeys.PasteText(context.Background(), target, effect.Text)
+						},
+						func(result contract.PasteResult, err error) {
+							succeeded := result.TextDelivered
+							if !completePasteEffect(coordinator, effect.ID, succeeded) {
+								return
+							}
+							lastAction.Set(pasteCompletionMessage(name, result, err))
+						},
+					)
 				}
 				go func() {
 					for event := range hotkeys.Events() {
@@ -180,8 +230,7 @@ func runOwned() error {
 							continue
 						}
 						app.Post(func() {
-							currentTarget = event.Target
-							if currentTarget == "" {
+							if event.Target == "" {
 								if event.TargetFailure == contract.FailurePermissionDenied {
 									lastAction.Set("Paste target could not be captured because Windows denied access to that window.")
 								} else {
@@ -189,11 +238,7 @@ func runOwned() error {
 								}
 								return
 							}
-							if err := openSampleMenu(app, event.Action, state); err != nil {
-								lastAction.Set(fmt.Sprintf("%s shortcut could not open its menu: %v", actionLabel(event.Action), err))
-								return
-							}
-							lastAction.Set(actionLabel(event.Action) + " global shortcut opened its menu.")
+							openPaste(event.Target)
 						})
 					}
 				}()
@@ -202,14 +247,21 @@ func runOwned() error {
 						openSettings: func() {
 							settingsVisible.Set(true)
 							lastAction.Set("Settings opened from the tray.")
+							if window := app.FindWindow(mainWindowID); window != nil {
+								_ = window.Show()
+							}
 						},
 						openPaste: func() {
-							settingsVisible.Set(false)
-							if err := openSampleMenu(app, platform.Paste, state); err != nil {
-								lastAction.Set("Paste popup could not be opened from the tray.")
-								return
-							}
-							lastAction.Set("Paste popup opened from the tray.")
+							runAsyncWithUI(app.Post,
+								func() (contract.TargetToken, error) { return hotkeys.Capture(context.Background()) },
+								func(target contract.TargetToken, err error) {
+									if err != nil {
+										lastAction.Set(foregroundFailureMessage(err))
+										return
+									}
+									openPaste(target)
+								},
+							)
 						},
 						quit: app.Quit,
 					})
@@ -219,19 +271,25 @@ func runOwned() error {
 					Title("PasteSlot").
 					Size(640, 760).
 					Content(ui.Build(func() ui.View {
+						if popupVisible.Get() {
+							popup, popupErr := pasteui.Popup(appcore.ModePaste, coordinator.State().Config.Slots, selectPasteSlot, cancelPaste)
+							if popupErr != nil {
+								return ui.Label("Paste popup could not be created.")
+							}
+							return popup
+						}
 						rows := []ui.View{
 							ui.Label("PasteSlot"),
 							ui.Label("Global shortcuts are stored in the local configuration and edited in Settings."),
 							ui.HBox(
 								ui.Button("Settings").OnClick(func() { settingsVisible.Set(true) }),
-								ui.MenuButton("Open paste popup").ID(pasteMenuWidgetID).Menu(slotMenu(app, "Paste", state)...).OnClosed(clearCaptureAfterMenuClose),
 							).Spacing(12),
 							ui.Label("").BindText(&lastAction),
 						}
 						if settingsVisible.Get() {
 							rows = append(rows, settingsView)
 						} else {
-							rows = append(rows, ui.Label("Use the paste shortcut or Open paste popup to choose a slot."))
+							rows = append(rows, ui.Label("Use the configured paste shortcut or the tray menu to choose a slot."))
 						}
 						return ui.VBox(rows...).Padding(20).Spacing(16)
 					}))
@@ -255,6 +313,8 @@ type hotkeyRuntime interface {
 	Events() <-chan platform.Event
 	Rebind(platform.Action, platform.Binding) error
 	Remove(platform.Action) error
+	Capture(context.Context) (contract.TargetToken, error)
+	Restore(context.Context, contract.TargetToken) error
 	PasteText(context.Context, contract.TargetToken, string) (contract.PasteResult, error)
 	Close() error
 }
@@ -324,104 +384,6 @@ func showBuildInfo(display func(title, message string) error) error {
 	return display("PasteSlot build information", buildinfo.Summary())
 }
 
-func actionLabel(action platform.Action) string {
-	if action == platform.Save {
-		return "Save"
-	}
-	return "Paste"
-}
-
-func openSampleMenu(app ui.App, action platform.Action, state sampleMenuState) error {
-	return routeHotkeyToMenu(action, func(widgetID string) error {
-		widget := app.FindWidget("main", widgetID)
-		if widget == nil {
-			return fmt.Errorf("menu widget %q is not mounted", widgetID)
-		}
-		button, ok := widget.(*gui.MenuButton)
-		if !ok {
-			return fmt.Errorf("widget %q has unexpected type %T", widgetID, widget)
-		}
-		mode := actionLabel(action)
-		button.SetMenu(ui.Menu(slotMenu(app, mode, state)...))
-		if err := button.Open(); err != nil {
-			return fmt.Errorf("open menu widget %q: %w", widgetID, err)
-		}
-		return nil
-	})
-}
-
-func routeHotkeyToMenu(action platform.Action, open func(widgetID string) error) error {
-	var widgetID string
-	switch action {
-	case platform.Paste:
-		widgetID = pasteMenuWidgetID
-	case platform.Save:
-		widgetID = saveMenuWidgetID
-	default:
-		return fmt.Errorf("unknown shortcut action %q", action)
-	}
-	if open == nil {
-		return errors.New("menu opener is unavailable")
-	}
-	return open(widgetID)
-}
-
-func slotMenu(app ui.App, mode string, state sampleMenuState) []*ui.MenuItemView {
-	items := make([]*ui.MenuItemView, 0, len(sampleSlots)+2)
-	items = append(items, ui.MenuItem(mode+" mode — choose a slot").Enabled(false), ui.MenuSeparator())
-	for index := range sampleSlots {
-		slot := &sampleSlots[index]
-		label := slot.key + "  " + slot.name
-		if mode == "Paste" {
-			items = append(items, ui.MenuItem(label, func() {
-				target := *state.target
-				*state.target = ""
-				if slot.text == "" {
-					state.lastAction.Set("Empty sample slots cannot be pasted.")
-					return
-				}
-				slotName, slotText := snapshotSlotForPaste(slot)
-				state.lastAction.Set("Pasting the " + slotName + " sample slot.")
-				runAsyncWithUI(app.Post,
-					func() (contract.PasteResult, error) {
-						return state.paster.PasteText(context.Background(), target, slotText)
-					},
-					func(result contract.PasteResult, err error) {
-						state.lastAction.Set(pasteCompletionMessage(slotName, result, err))
-					},
-				)
-			}))
-			continue
-		}
-		if slot.text == "" {
-			items = append(items, ui.MenuItem(label+" (empty)", func() {
-				if saveCapturedSlot(slot, *state.captured, false) {
-					state.lastAction.Set("Saved selected text to " + slot.name + ".")
-				} else {
-					state.lastAction.Set("Save canceled; the sample slot was unchanged.")
-				}
-				cancelCapturedSave(state.captured)
-			}))
-			continue
-		}
-		items = append(items, ui.MenuItem(label).Submenu(
-			ui.MenuItem("Replace with captured text", func() {
-				if saveCapturedSlot(slot, *state.captured, true) {
-					state.lastAction.Set("Replaced the " + slot.name + " sample slot after confirmation.")
-				} else {
-					state.lastAction.Set("Save canceled; the sample slot was unchanged.")
-				}
-				cancelCapturedSave(state.captured)
-			}),
-			ui.MenuItem("Keep current slot", func() {
-				cancelCapturedSave(state.captured)
-				state.lastAction.Set("Replacement declined; the sample slot was unchanged.")
-			}),
-		))
-	}
-	return items
-}
-
 func pasteCompletionMessage(slotName string, result contract.PasteResult, err error) string {
 	if result.TextDeliveryAmbiguous {
 		if result.ClipboardRestored {
@@ -433,7 +395,7 @@ func pasteCompletionMessage(slotName string, result contract.PasteResult, err er
 		if err != nil {
 			return "Text was pasted and clipboard contents were restored; the operation ended early."
 		}
-		return "Pasted the " + slotName + " sample slot; previous clipboard contents were restored."
+		return "Pasted the " + slotName + "; previous clipboard contents were restored."
 	}
 	if result.TextDelivered {
 		return "Text was pasted, but clipboard contents changed or could not be restored."
@@ -441,25 +403,60 @@ func pasteCompletionMessage(slotName string, result contract.PasteResult, err er
 	return "Paste failed before text delivery."
 }
 
-func snapshotSlotForPaste(slot *sampleSlot) (name, text string) {
-	if slot == nil {
-		return "", ""
+func slotName(cfg config.Config, id string) string {
+	for _, slot := range cfg.Slots {
+		if slot.ID == id {
+			return slot.Name
+		}
 	}
-	return slot.name, slot.text
+	return "selected slot"
 }
 
-func saveCapturedSlot(slot *sampleSlot, captured string, confirmed bool) bool {
-	if slot == nil || captured == "" || slot.text != "" && !confirmed {
+func foregroundFailureMessage(err error) string {
+	if errors.Is(err, contract.ErrPermissionDenied) {
+		return "Windows denied access to the foreground target."
+	}
+	return "PasteSlot could not capture a usable foreground target."
+}
+
+var errPasteTargetMissing = errors.New("paste target is unavailable")
+
+func beginPasteWorkflow(coordinator *appcore.Coordinator, target contract.TargetToken) error {
+	if target == "" {
+		return errPasteTargetMissing
+	}
+	if coordinator == nil {
+		return appcore.ErrInvalidAction
+	}
+	return coordinator.Dispatch(appcore.OpenPopup{Mode: appcore.ModePaste}).Err
+}
+
+func selectPasteEffect(coordinator *appcore.Coordinator, slotID string) (appcore.Effect, error) {
+	if coordinator == nil {
+		return appcore.Effect{}, appcore.ErrInvalidAction
+	}
+	transition := coordinator.Dispatch(appcore.SelectSlot{SlotID: slotID})
+	if transition.Err != nil {
+		return appcore.Effect{}, transition.Err
+	}
+	if transition.Effect == nil || transition.Effect.Kind != appcore.EffectPaste {
+		return appcore.Effect{}, appcore.ErrInvalidAction
+	}
+	return *transition.Effect, nil
+}
+
+func cancelPasteWorkflow(coordinator *appcore.Coordinator) error {
+	if coordinator == nil {
+		return appcore.ErrInvalidAction
+	}
+	return coordinator.Dispatch(appcore.Cancel{}).Err
+}
+
+func completePasteEffect(coordinator *appcore.Coordinator, id appcore.OperationID, succeeded bool) bool {
+	if coordinator == nil || coordinator.Dispatch(appcore.OperationCompleted{ID: id, Succeeded: succeeded}).Err != nil {
 		return false
 	}
-	slot.text = captured
 	return true
-}
-
-func cancelCapturedSave(captured *string) {
-	if captured != nil {
-		*captured = ""
-	}
 }
 
 // runAsyncWithUI runs potentially blocking work away from the UI thread and

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	appcore "pasteslot/internal/app"
 	"pasteslot/internal/buildinfo"
 	"pasteslot/internal/config"
 	contract "pasteslot/internal/platform"
@@ -26,6 +27,10 @@ type testHotkeyRuntime struct {
 func (f *testHotkeyRuntime) Events() <-chan platform.Event                  { return f.events }
 func (f *testHotkeyRuntime) Rebind(platform.Action, platform.Binding) error { return nil }
 func (f *testHotkeyRuntime) Remove(platform.Action) error                   { return nil }
+func (f *testHotkeyRuntime) Capture(context.Context) (contract.TargetToken, error) {
+	return "captured-target", nil
+}
+func (f *testHotkeyRuntime) Restore(context.Context, contract.TargetToken) error { return nil }
 func (f *testHotkeyRuntime) PasteText(context.Context, contract.TargetToken, string) (contract.PasteResult, error) {
 	return contract.PasteResult{TextDelivered: true, ClipboardRestored: true}, nil
 }
@@ -143,31 +148,6 @@ func TestRouteTrayActionSelectsOnlySupportedActions(t *testing.T) {
 	}
 }
 
-func TestRouteHotkeyToMenu(t *testing.T) {
-	tests := []struct {
-		action platform.Action
-		wantID string
-	}{
-		{action: platform.Paste, wantID: pasteMenuWidgetID},
-		{action: platform.Save, wantID: saveMenuWidgetID},
-	}
-	for _, tt := range tests {
-		t.Run(string(tt.action), func(t *testing.T) {
-			var gotID string
-			err := routeHotkeyToMenu(tt.action, func(id string) error {
-				gotID = id
-				return nil
-			})
-			if err != nil {
-				t.Fatalf("routeHotkeyToMenu() error = %v", err)
-			}
-			if gotID != tt.wantID {
-				t.Fatalf("menu widget ID = %q, want %q", gotID, tt.wantID)
-			}
-		})
-	}
-}
-
 func TestRunAsyncWithUIPostsCompletionAfterOperationReturns(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -235,29 +215,6 @@ func TestRunAsyncWithUIPostsCompletionAfterOperationReturns(t *testing.T) {
 	}
 }
 
-func TestRouteHotkeyToMenuReturnsOpenError(t *testing.T) {
-	wantErr := errors.New("menu could not open")
-	err := routeHotkeyToMenu(platform.Save, func(id string) error {
-		if id != saveMenuWidgetID {
-			t.Fatalf("menu widget ID = %q, want %q", id, saveMenuWidgetID)
-		}
-		return wantErr
-	})
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("routeHotkeyToMenu() error = %v, want wrapped %v", err, wantErr)
-	}
-}
-
-func TestRouteHotkeyToMenuRejectsUnknownAction(t *testing.T) {
-	err := routeHotkeyToMenu(platform.Action("unknown"), func(string) error {
-		t.Fatal("opener called for unknown action")
-		return nil
-	})
-	if err == nil {
-		t.Fatal("routeHotkeyToMenu() unexpectedly succeeded")
-	}
-}
-
 func TestShowBuildInfoPassesSummaryToDisplay(t *testing.T) {
 	oldVersion, oldCommit, oldBuildTime := buildinfo.Version, buildinfo.Commit, buildinfo.BuildTime
 	t.Cleanup(func() {
@@ -294,61 +251,71 @@ func TestShowBuildInfoRejectsMissingDisplay(t *testing.T) {
 	}
 }
 
-func TestSaveCapturedSlotTransitions(t *testing.T) {
-	tests := []struct {
-		name      string
-		initial   string
-		captured  string
-		confirmed bool
-		wantSaved bool
-		wantText  string
-	}{
-		{name: "empty slot saves immediately", captured: "fresh value", wantSaved: true, wantText: "fresh value"},
-		{name: "populated slot replaces after confirmation", initial: "old value", captured: "fresh value", confirmed: true, wantSaved: true, wantText: "fresh value"},
-		{name: "populated slot remains after decline", initial: "old value", captured: "fresh value", wantText: "old value"},
-		{name: "failed capture leaves empty slot", captured: "", wantText: ""},
-		{name: "nil slot is safe", captured: "fresh value", wantText: ""},
+func TestConfiguredSlotNameAndPasteOutcomeStayContentSafe(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Slots[3].Name, cfg.Slots[3].Text = "Work", "private multiline\ntext"
+	if got := slotName(cfg, "slot-4"); got != "Work" {
+		t.Fatalf("slotName = %q, want configured name", got)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var slot *sampleSlot
-			if tt.name != "nil slot is safe" {
-				slot = &sampleSlot{text: tt.initial}
-			}
-			got := saveCapturedSlot(slot, tt.captured, tt.confirmed)
-			if got != tt.wantSaved {
-				t.Fatalf("saved = %v, want %v", got, tt.wantSaved)
-			}
-			if slot != nil && slot.text != tt.wantText {
-				t.Fatalf("slot text = %q, want %q", slot.text, tt.wantText)
+	if got := slotName(cfg, "missing"); got != "selected slot" {
+		t.Fatalf("missing slotName = %q", got)
+	}
+	for _, tc := range []struct {
+		name   string
+		result contract.PasteResult
+		err    error
+		want   string
+	}{
+		{"restored", contract.PasteResult{TextDelivered: true, ClipboardRestored: true}, nil, "Pasted the Work; previous clipboard contents were restored."},
+		{"restore unavailable", contract.PasteResult{TextDelivered: true}, errors.New("restore failed"), "Text was pasted, but clipboard contents changed or could not be restored."},
+		{"ambiguous", contract.PasteResult{TextDeliveryAmbiguous: true}, errors.New("partial input"), "Paste may have occurred after partial input. Check the target and clipboard before retrying."},
+		{"failed", contract.PasteResult{}, errors.New("input failed"), "Paste failed before text delivery."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pasteCompletionMessage("Work", tc.result, tc.err); got != tc.want {
+				t.Fatalf("message = %q, want %q", got, tc.want)
 			}
 		})
 	}
 }
 
-func TestCanceledSaveDoesNotMutateSlot(t *testing.T) {
-	slot := sampleSlot{text: "existing value"}
-	// Escape and declined confirmation intentionally invoke no save operation.
-	if slot.text != "existing value" {
-		t.Fatalf("canceled slot text = %q", slot.text)
+func TestPasteWorkflowUsesConfiguredSlotAndRejectsEmptyRepeatedOrCanceledSelection(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Slots[1].Text = "configured multiline\nslot text"
+	coordinator, err := appcore.NewCoordinator(cfg)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if saveCapturedSlot(&slot, "fresh value", false) {
-		t.Fatal("declined overwrite was saved")
+	if err := beginPasteWorkflow(coordinator, "target-token"); err != nil {
+		t.Fatal(err)
 	}
-	if slot.text != "existing value" {
-		t.Fatalf("declined overwrite changed slot to %q", slot.text)
+	effect, err := selectPasteEffect(coordinator, "slot-2")
+	if err != nil || effect.Kind != appcore.EffectPaste || effect.SlotID != "slot-2" || effect.Text != cfg.Slots[1].Text {
+		t.Fatalf("selected effect = %+v, %v; want configured slot paste", effect, err)
 	}
-}
-
-func TestSnapshotSlotForPasteCopiesMutableFields(t *testing.T) {
-	slot := &sampleSlot{name: "original name", text: "original text"}
-	name, text := snapshotSlotForPaste(slot)
-
-	slot.name = "replacement name"
-	slot.text = "replacement text"
-
-	if name != "original name" || text != "original text" {
-		t.Fatalf("snapshot = (%q, %q), want original slot values", name, text)
+	if !completePasteEffect(coordinator, effect.ID, true) {
+		t.Fatal("matching paste completion was rejected")
+	}
+	if completePasteEffect(coordinator, effect.ID, true) {
+		t.Fatal("stale duplicate paste completion was accepted")
+	}
+	if _, err := selectPasteEffect(coordinator, "slot-2"); !errors.Is(err, appcore.ErrInvalidAction) {
+		t.Fatalf("repeated selection error = %v, want no-active-popup rejection", err)
+	}
+	if err := beginPasteWorkflow(coordinator, "target-token"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := selectPasteEffect(coordinator, "slot-1"); !errors.Is(err, appcore.ErrSlotUnavailable) {
+		t.Fatalf("empty slot selection error = %v, want unavailable", err)
+	}
+	if err := cancelPasteWorkflow(coordinator); err != nil {
+		t.Fatal(err)
+	}
+	if got := coordinator.State(); got.Phase != appcore.PhaseIdle || got.Status.Code != appcore.StatusCancelled || got.Config.Slots[1].Text != cfg.Slots[1].Text {
+		t.Fatalf("cancel state = %+v; want idle, unchanged config", got)
+	}
+	if err := beginPasteWorkflow(coordinator, ""); !errors.Is(err, errPasteTargetMissing) {
+		t.Fatalf("missing target error = %v, want target-missing", err)
 	}
 }
 
