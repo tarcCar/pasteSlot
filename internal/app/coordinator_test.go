@@ -21,6 +21,15 @@ func newTestCoordinator(t *testing.T) (*Coordinator, config.Config) {
 	return c, cfg
 }
 
+func beginTestCapture(t *testing.T, c *Coordinator) OperationID {
+	t.Helper()
+	got := c.Dispatch(BeginCapture{})
+	if got.Err != nil || got.Effect == nil || got.Effect.Kind != EffectCapture || got.Effect.AllowClipboardReplacement {
+		t.Fatalf("begin capture: %+v", got)
+	}
+	return got.Effect.ID
+}
+
 func TestPasteWorkflowAndEmptySlot(t *testing.T) {
 	c, original := newTestCoordinator(t)
 	opened := c.Dispatch(OpenPopup{Mode: ModePaste})
@@ -59,14 +68,12 @@ func TestSaveCaptureOverwriteAndCommit(t *testing.T) {
 	if got := c.Dispatch(OpenPopup{Mode: ModeSave}); got.Err != nil || got.State.PopupOpen || got.State.Phase != PhaseCaptureStarting {
 		t.Fatalf("open save: %+v", got)
 	}
-	if got := c.Dispatch(BeginCapture{}); got.Err != nil {
-		t.Fatalf("begin capture: %+v", got)
-	}
+	captureID := beginTestCapture(t, c)
 	if got := c.Dispatch(BeginCapture{}); got.Err != ErrInvalidAction {
 		t.Fatalf("duplicate capture start: %+v", got)
 	}
 	captured := "captured-private-text"
-	if got := c.Dispatch(CaptureSucceeded{Text: captured}); got.Err != nil || !got.State.PopupOpen || got.State.CapturedText != captured {
+	if got := c.Dispatch(CaptureSucceeded{ID: captureID, Text: captured, ClipboardRestored: true}); got.Err != nil || !got.State.PopupOpen || got.State.CapturedText != captured {
 		t.Fatalf("capture: %+v", got)
 	}
 	waiting := c.Dispatch(SelectSlot{SlotID: "slot-1"})
@@ -105,26 +112,84 @@ func TestSaveCaptureOverwriteAndCommit(t *testing.T) {
 func TestCaptureFailureCancelAndOperationFailureDoNotMutateConfig(t *testing.T) {
 	c, original := newTestCoordinator(t)
 	c.Dispatch(OpenPopup{Mode: ModeSave})
-	c.Dispatch(BeginCapture{})
-	failed := c.Dispatch(CaptureFailed{})
+	captureID := beginTestCapture(t, c)
+	failed := c.Dispatch(CaptureFailed{ID: captureID})
 	if failed.Err != nil || failed.State.Status.Code != StatusCaptureFailed || failed.State.CapturedText != "" || !reflect.DeepEqual(failed.State.Config, original) {
 		t.Fatalf("capture failure: %+v", failed)
 	}
 	c.Dispatch(OpenPopup{Mode: ModeSave})
-	c.Dispatch(BeginCapture{})
-	c.Dispatch(CaptureSucceeded{Text: "private-marker"})
+	captureID = beginTestCapture(t, c)
+	c.Dispatch(CaptureSucceeded{ID: captureID, Text: "private-marker", ClipboardRestored: true})
 	cancelled := c.Dispatch(Cancel{})
 	if cancelled.Err != nil || cancelled.State.CapturedText != "" || cancelled.State.PopupOpen || !reflect.DeepEqual(cancelled.State.Config, original) {
 		t.Fatalf("cancel: %+v", cancelled)
 	}
 	c.Dispatch(OpenPopup{Mode: ModeSave})
-	c.Dispatch(BeginCapture{})
-	c.Dispatch(CaptureSucceeded{Text: "private-marker"})
+	captureID = beginTestCapture(t, c)
+	c.Dispatch(CaptureSucceeded{ID: captureID, Text: "private-marker", ClipboardRestored: true})
 	c.Dispatch(SelectSlot{SlotID: "slot-2"})
 	failedSave := c.Dispatch(ConfirmOverwrite{Accepted: true})
 	failedWrite := c.Dispatch(OperationCompleted{ID: failedSave.Effect.ID, Succeeded: false})
 	if failedWrite.Err != nil || failedWrite.State.Status.Code != StatusOperationFailed || !reflect.DeepEqual(failedWrite.State.Config, original) || failedWrite.State.CapturedText != "" {
 		t.Fatalf("failed save: %+v", failedWrite)
+	}
+}
+
+func TestClipboardReplacementConsentIsOneShotAndOperationScoped(t *testing.T) {
+	c, original := newTestCoordinator(t)
+	c.Dispatch(OpenPopup{Mode: ModeSave})
+	initialID := beginTestCapture(t, c)
+	needsConsent := c.Dispatch(CaptureNeedsClipboardConsent{ID: initialID})
+	if needsConsent.Err != nil || needsConsent.State.Phase != PhaseConfirmingClipboard || needsConsent.State.CapturedText != "" || needsConsent.Effect != nil {
+		t.Fatalf("preflight consent state: %+v", needsConsent)
+	}
+	if !reflect.DeepEqual(needsConsent.State.Config, original) {
+		t.Fatal("clipboard preflight changed config")
+	}
+	continued := c.Dispatch(ContinueWithoutClipboardRestore{})
+	if continued.Err != nil || continued.Effect == nil || continued.Effect.Kind != EffectCapture || !continued.Effect.AllowClipboardReplacement {
+		t.Fatalf("one-time continue effect: %+v", continued)
+	}
+	stale := c.Dispatch(CaptureSucceeded{ID: initialID, Text: "stale", ClipboardRestored: false})
+	if stale.Err != ErrInvalidAction || stale.State.CapturedText != "" {
+		t.Fatalf("stale preflight result accepted: %+v", stale)
+	}
+	completed := c.Dispatch(CaptureSucceeded{ID: continued.Effect.ID, Text: "fresh", ClipboardRestored: false})
+	if completed.Err != nil || completed.State.Status.Code != StatusClipboardNotRestored || !completed.State.PopupOpen {
+		t.Fatalf("unrestored capture result: %+v", completed)
+	}
+	c.Dispatch(Cancel{})
+	if !reflect.DeepEqual(c.State().Config, original) || c.State().CapturedText != "" {
+		t.Fatal("cancel after consent changed config or retained transient text")
+	}
+}
+
+func TestCancelAtClipboardConsentDoesNotCreateCaptureEffect(t *testing.T) {
+	c, original := newTestCoordinator(t)
+	c.Dispatch(OpenPopup{Mode: ModeSave})
+	id := beginTestCapture(t, c)
+	c.Dispatch(CaptureNeedsClipboardConsent{ID: id})
+	cancelled := c.Dispatch(Cancel{})
+	if cancelled.Err != nil || cancelled.Effect != nil || cancelled.State.Phase != PhaseIdle || cancelled.State.CapturedText != "" {
+		t.Fatalf("cancel consent: %+v", cancelled)
+	}
+	if !reflect.DeepEqual(cancelled.State.Config, original) {
+		t.Fatal("cancel at consent changed config")
+	}
+}
+
+func TestFailedConsentedCaptureWarnsClipboardMayHaveChanged(t *testing.T) {
+	c, original := newTestCoordinator(t)
+	c.Dispatch(OpenPopup{Mode: ModeSave})
+	id := beginTestCapture(t, c)
+	c.Dispatch(CaptureNeedsClipboardConsent{ID: id})
+	retry := c.Dispatch(ContinueWithoutClipboardRestore{})
+	failed := c.Dispatch(CaptureFailed{ID: retry.Effect.ID, ClipboardMayHaveChanged: true})
+	if failed.Err != nil || failed.State.Status.Code != StatusCaptureMayHaveChangedClipboard || failed.State.CapturedText != "" {
+		t.Fatalf("failed consented capture: %+v", failed)
+	}
+	if !reflect.DeepEqual(failed.State.Config, original) {
+		t.Fatal("failed capture changed config")
 	}
 }
 
@@ -135,10 +200,8 @@ func TestStaleOperationCompletionCannotCommitLaterSave(t *testing.T) {
 		if got := c.Dispatch(OpenPopup{Mode: ModeSave}); got.Err != nil {
 			t.Fatal(got.Err)
 		}
-		if got := c.Dispatch(BeginCapture{}); got.Err != nil {
-			t.Fatal(got.Err)
-		}
-		if got := c.Dispatch(CaptureSucceeded{Text: text}); got.Err != nil {
+		captureID := beginTestCapture(t, c)
+		if got := c.Dispatch(CaptureSucceeded{ID: captureID, Text: text, ClipboardRestored: true}); got.Err != nil {
 			t.Fatal(got.Err)
 		}
 		selected := c.Dispatch(SelectSlot{SlotID: slotID})
@@ -252,7 +315,8 @@ func TestStatusAndErrorsNeverContainSlotOrCaptureText(t *testing.T) {
 	c, _ := newTestCoordinator(t)
 	secret := "distinctive-sensitive-text"
 	c.Dispatch(OpenPopup{Mode: ModeSave})
-	c.Dispatch(CaptureSucceeded{Text: secret})
+	captureID := beginTestCapture(t, c)
+	c.Dispatch(CaptureSucceeded{ID: captureID, Text: secret, ClipboardRestored: true})
 	got := c.Dispatch(SelectSlot{SlotID: "not-a-slot"})
 	values := string(got.State.Status.Code) + " " + string(got.State.Phase)
 	if got.Err != nil {

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	appcore "pasteslot/internal/app"
 	"pasteslot/internal/buildinfo"
 	"pasteslot/internal/config"
+	"pasteslot/internal/persistence"
 	contract "pasteslot/internal/platform"
 	platform "pasteslot/internal/platform/windows"
 )
@@ -33,6 +35,9 @@ func (f *testHotkeyRuntime) Capture(context.Context) (contract.TargetToken, erro
 func (f *testHotkeyRuntime) Restore(context.Context, contract.TargetToken) error { return nil }
 func (f *testHotkeyRuntime) PasteText(context.Context, contract.TargetToken, string) (contract.PasteResult, error) {
 	return contract.PasteResult{TextDelivered: true, ClipboardRestored: true}, nil
+}
+func (f *testHotkeyRuntime) CaptureSelectedText(context.Context, contract.TargetToken, contract.CaptureOptions) (contract.CaptureResult, error) {
+	return contract.CaptureResult{Text: "captured test text", ClipboardRestored: true}, nil
 }
 func (f *testHotkeyRuntime) Close() error {
 	f.closed = true
@@ -279,6 +284,32 @@ func TestConfiguredSlotNameAndPasteOutcomeStayContentSafe(t *testing.T) {
 	}
 }
 
+func TestSaveCaptureFailureMessageUsesContentFreeFailureCategories(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		changed  bool
+		contains string
+	}{
+		{name: "stale", err: contract.ErrStale, contains: "could not be verified"},
+		{name: "clipboard owner mismatch", err: contract.ErrClipboardOwnerMismatch, contains: "selected target produced the clipboard data"},
+		{name: "timeout with clipboard warning", err: contract.ErrTimeout, changed: true, contains: "clipboard may have changed"},
+		{name: "permission denied", err: contract.ErrPermissionDenied, contains: "Windows denied access"},
+		{name: "unsupported", err: contract.ErrUnsupported, contains: "unsupported for this target"},
+		{name: "generic", err: contract.ErrFailed, contains: "Selected text could not be captured"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := saveCaptureFailureMessage(tc.err, tc.changed)
+			if !strings.Contains(got, tc.contains) || !strings.Contains(got, "no slot was saved") {
+				t.Fatalf("failure message = %q; want content-free category %q and no-save outcome", got, tc.contains)
+			}
+			if tc.changed != strings.Contains(got, "clipboard may have changed") {
+				t.Fatalf("failure message = %q; clipboard warning present = %v, want %v", got, strings.Contains(got, "clipboard may have changed"), tc.changed)
+			}
+		})
+	}
+}
+
 func TestPasteWorkflowUsesConfiguredSlotAndRejectsEmptyRepeatedOrCanceledSelection(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Slots[1].Text = "configured multiline\nslot text"
@@ -316,6 +347,70 @@ func TestPasteWorkflowUsesConfiguredSlotAndRejectsEmptyRepeatedOrCanceledSelecti
 	}
 	if err := beginPasteWorkflow(coordinator, ""); !errors.Is(err, errPasteTargetMissing) {
 		t.Fatalf("missing target error = %v, want target-missing", err)
+	}
+}
+
+func TestSaveWorkflowRequiresTargetAndUsesOneTimeClipboardConsent(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Slots[1].Text = "existing value"
+	coordinator, err := appcore.NewCoordinator(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := beginSaveWorkflow(coordinator, ""); !errors.Is(err, errSaveTargetMissing) {
+		t.Fatalf("missing target error = %v", err)
+	}
+	initial, err := beginSaveWorkflow(coordinator, "target-token")
+	if err != nil || initial.Kind != appcore.EffectCapture || initial.AllowClipboardReplacement {
+		t.Fatalf("initial save capture = %+v, %v", initial, err)
+	}
+	if got := coordinator.Dispatch(appcore.CaptureNeedsClipboardConsent{ID: initial.ID}); got.Err != nil || got.State.Phase != appcore.PhaseConfirmingClipboard {
+		t.Fatalf("consent state = %+v", got)
+	}
+	retry, err := continueSaveCapture(coordinator)
+	if err != nil || !retry.AllowClipboardReplacement {
+		t.Fatalf("consented retry = %+v, %v", retry, err)
+	}
+	if got := coordinator.Dispatch(appcore.CaptureSucceeded{ID: retry.ID, Text: "fresh value", ClipboardRestored: false}); got.Err != nil || got.State.Status.Code != appcore.StatusClipboardNotRestored {
+		t.Fatalf("capture completion = %+v", got)
+	}
+	declined := coordinator.Dispatch(appcore.SelectSlot{SlotID: "slot-2"})
+	if declined.Err != nil || declined.Effect != nil || declined.State.Phase != appcore.PhaseConfirmingReplace {
+		t.Fatalf("populated slot selection = %+v", declined)
+	}
+	kept := coordinator.Dispatch(appcore.ConfirmOverwrite{Accepted: false})
+	if kept.Err != nil || kept.State.Config.Slots[1].Text != "existing value" || kept.State.CapturedText != "fresh value" {
+		t.Fatalf("overwrite decline changed slot or lost candidate: %+v", kept)
+	}
+}
+
+func TestPersistSaveEffectUsesValidatedCandidateAndRejectsMalformedEffect(t *testing.T) {
+	cfg := config.Defaults()
+	coordinator, err := appcore.NewCoordinator(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captureEffect, err := beginSaveWorkflow(coordinator, "target-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := coordinator.Dispatch(appcore.CaptureSucceeded{ID: captureEffect.ID, Text: "persisted multiline\nvalue", ClipboardRestored: true}); got.Err != nil {
+		t.Fatalf("capture completion: %+v", got)
+	}
+	save := coordinator.Dispatch(appcore.SelectSlot{SlotID: "slot-1"})
+	if save.Err != nil || save.Effect == nil || save.Effect.Kind != appcore.EffectSave {
+		t.Fatalf("save effect: %+v", save)
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := persistSaveEffect(*save.Effect, func(candidate config.Config) error { return persistence.SaveConfig(path, candidate) }); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := persistence.LoadConfig(path)
+	if err != nil || got.Slots[0].Text != "persisted multiline\nvalue" {
+		t.Fatalf("persisted value = %q, error = %v", got.Slots[0].Text, err)
+	}
+	if err := persistSaveEffect(appcore.Effect{Kind: appcore.EffectSave}, func(config.Config) error { return nil }); !errors.Is(err, appcore.ErrInvalidAction) {
+		t.Fatalf("malformed save effect error = %v", err)
 	}
 }
 

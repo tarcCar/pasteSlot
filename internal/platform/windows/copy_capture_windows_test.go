@@ -45,7 +45,7 @@ func (f *fakeCopyCaptureOps) snapshotClipboard(owner uintptr) (string, bool, err
 		return "", false, errors.New("bad owner")
 	}
 	if f.fail == "snapshot" {
-		return "", false, errors.New("unsupported clipboard")
+		return "", false, errClipboardNotPreservable
 	}
 	if f.changeDuringSnapshot {
 		f.current++
@@ -113,8 +113,11 @@ func (f *fakeCopyCaptureOps) waitForChange(ctx context.Context, before uint32, t
 }
 func (f *fakeCopyCaptureOps) readClipboard(owner uintptr, sequence, processID uint32) (string, error) {
 	f.calls = append(f.calls, "read")
-	if f.current != sequence || f.ownerPID != processID {
+	if f.current != sequence {
 		return "", errCaptureStale
+	}
+	if f.ownerPID != processID {
+		return "", errCaptureOwnerMismatch
 	}
 	if owner != 99 {
 		return "", errors.New("bad owner")
@@ -153,7 +156,7 @@ var defaultSaveBinding = Binding{Modifiers: modControl | modShift | modNoRepeat,
 
 func TestCopySelectedTextAcceptsFreshTextAndRestoresClipboard(t *testing.T) {
 	ops := freshCopyOps()
-	got, restored, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second)
+	got, restored, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +175,77 @@ func TestCopySelectedTextAcceptsFreshTextAndRestoresClipboard(t *testing.T) {
 	}
 }
 
+func TestCopySelectedTextRequiresConsentBeforeReplacingUnsupportedClipboard(t *testing.T) {
+	ops := freshCopyOps()
+	ops.fail = "snapshot"
+	_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, false)
+	if !errors.Is(err, errClipboardNotPreservable) {
+		t.Fatalf("capture error = %v, want clipboard preservation consent", err)
+	}
+	if containsString(ops.calls, "copy") || containsString(ops.calls, "restore") {
+		t.Fatalf("unsupported clipboard was changed before consent: %v", ops.calls)
+	}
+}
+
+func TestCopySelectedTextWithConsentSkipsSnapshotAndReportsUnrestored(t *testing.T) {
+	ops := freshCopyOps()
+	got, restored, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "selected text" || restored {
+		t.Fatalf("capture = %q, restored = %v; want fresh text with no restoration", got, restored)
+	}
+	if containsString(ops.calls, "snapshot") || containsString(ops.calls, "restore") {
+		t.Fatalf("consented replacement attempted preservation: %v", ops.calls)
+	}
+	if !containsString(ops.calls, "copy") {
+		t.Fatalf("consented replacement did not request exactly one copy: %v", ops.calls)
+	}
+}
+
+func TestCopySelectedTextConsentStillRejectsUnrelatedClipboardWriter(t *testing.T) {
+	ops := freshCopyOps()
+	ops.ownerPID = 77
+	_, restored, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, true)
+	if !errors.Is(err, errCaptureOwnerMismatch) || restored {
+		t.Fatalf("capture error = %v, restored = %v; want owner-mismatch failure and no restoration", err, restored)
+	}
+	targetPID, ownerPID, ok := captureClipboardOwnerMismatch(err)
+	if !ok || targetPID != ops.targetPID || ownerPID != ops.ownerPID {
+		t.Fatalf("owner mismatch details = (%d, %d, %v); want (%d, %d, true)", targetPID, ownerPID, ok, ops.targetPID, ops.ownerPID)
+	}
+	if containsString(ops.calls, "read") || containsString(ops.calls, "restore") {
+		t.Fatalf("unrelated clipboard value was consumed: %v", ops.calls)
+	}
+}
+
+func TestCaptureFailuresReportClipboardChangeWithoutReturningText(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		allowReplacement        bool
+		prepare                 func(*fakeCopyCaptureOps)
+		wantClipboardMayChanged bool
+	}{
+		{name: "release failure before copy", prepare: func(ops *fakeCopyCaptureOps) { ops.releaseError = errors.New("release failed") }},
+		{name: "owner mismatch after copy", allowReplacement: true, prepare: func(ops *fakeCopyCaptureOps) { ops.ownerPID = 77 }, wantClipboardMayChanged: true},
+		{name: "read failure after successful restoration", prepare: func(ops *fakeCopyCaptureOps) { ops.fail = "read" }},
+		{name: "read failure without restoration", allowReplacement: true, prepare: func(ops *fakeCopyCaptureOps) { ops.fail = "read" }, wantClipboardMayChanged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ops := freshCopyOps()
+			tc.prepare(ops)
+			text, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, tc.allowReplacement)
+			if err == nil || text != "" {
+				t.Fatalf("capture = (%q, %v); want empty text and failure", text, err)
+			}
+			if got := captureClipboardMayHaveChanged(err); got != tc.wantClipboardMayChanged {
+				t.Fatalf("clipboard may have changed = %v; want %v", got, tc.wantClipboardMayChanged)
+			}
+		})
+	}
+}
+
 func TestCopySelectedTextReleasesConfiguredDefaultAndAlternateChords(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -183,7 +257,7 @@ func TestCopySelectedTextReleasesConfiguredDefaultAndAlternateChords(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ops := freshCopyOps()
-			if _, _, err := copySelectedText(context.Background(), ops, 7, tc.binding, 2*time.Second); err != nil {
+			if _, _, err := copySelectedText(context.Background(), ops, 7, tc.binding, 2*time.Second, false); err != nil {
 				t.Fatal(err)
 			}
 			if len(ops.calls) < 9 || ops.calls[6] != tc.want || ops.calls[7] != "verify-foreground" || ops.calls[8] != "copy" {
@@ -207,7 +281,7 @@ func TestCopySelectedTextFailsClosedBeforeCopyWhenReleaseOrFocusFails(t *testing
 			ops := freshCopyOps()
 			ops.releaseError = tc.release
 			ops.foregroundError = tc.foreground
-			_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second)
+			_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, false)
 			if err == nil {
 				t.Fatal("expected capture to fail closed")
 			}
@@ -224,7 +298,7 @@ func TestCopySelectedTextFailsClosedBeforeCopyWhenReleaseOrFocusFails(t *testing
 func TestCopySelectedTextRejectsForegroundChangedAfterHotkey(t *testing.T) {
 	ops := freshCopyOps()
 	ops.foreground = 88
-	_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second)
+	_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, false)
 	if err == nil || !strings.Contains(err.Error(), "foreground") {
 		t.Fatalf("error = %v, want foreground failure", err)
 	}
@@ -345,7 +419,7 @@ func TestSendCtrlCWithBalancesKeysAfterPartialSendInput(t *testing.T) {
 func TestCopySelectedTextRejectsClipboardChangeDuringSnapshot(t *testing.T) {
 	ops := freshCopyOps()
 	ops.changeDuringSnapshot = true
-	_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second)
+	_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, false)
 	if !errors.Is(err, errCaptureStale) {
 		t.Fatalf("error = %v, want stale clipboard", err)
 	}
@@ -360,7 +434,7 @@ func TestCopySelectedTextRejectsClipboardChangeDuringSnapshot(t *testing.T) {
 func TestCopySelectedTextRejectsUnverifiableClipboardSequence(t *testing.T) {
 	ops := freshCopyOps()
 	ops.current = 0
-	_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second)
+	_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, false)
 	if !errors.Is(err, errCaptureUnsupported) {
 		t.Fatalf("error = %v, want unsupported clipboard state", err)
 	}
@@ -381,7 +455,7 @@ func TestCopySelectedTextSkipsRestoreAfterNewClipboardWrite(t *testing.T) {
 			ops := freshCopyOps()
 			ops.changeSequenceAfterRead = tc.changeSequence
 			ops.changeOwnerAfterRead = tc.changeOwner
-			got, restored, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second)
+			got, restored, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -419,7 +493,7 @@ func TestCopySelectedTextRejectsStaleClipboardAndTimeout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ops := freshCopyOps()
 			ops.changed, ops.advanceSequence = tc.changed, tc.advanceSequence
-			_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second)
+			_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, false)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("error = %v, want %v", err, tc.wantErr)
 			}
@@ -437,7 +511,7 @@ func TestCopySelectedTextHonorsCancellationBeforeNativeWork(t *testing.T) {
 	ops := freshCopyOps()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _, err := copySelectedText(ctx, ops, 7, defaultSaveBinding, time.Second)
+	_, _, err := copySelectedText(ctx, ops, 7, defaultSaveBinding, time.Second, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want cancellation", err)
 	}
@@ -450,7 +524,7 @@ func TestCopySelectedTextCleansUpWhenCancelledDuringWait(t *testing.T) {
 	ops := freshCopyOps()
 	ctx, cancel := context.WithCancel(context.Background())
 	ops.onWait = func(context.Context) { cancel() }
-	_, _, err := copySelectedText(ctx, ops, 7, defaultSaveBinding, time.Second)
+	_, _, err := copySelectedText(ctx, ops, 7, defaultSaveBinding, time.Second, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want cancellation", err)
 	}
@@ -465,9 +539,9 @@ func TestCopySelectedTextCleansUpWhenCancelledDuringWait(t *testing.T) {
 func TestCopySelectedTextRejectsUnrelatedClipboardWriter(t *testing.T) {
 	ops := freshCopyOps()
 	ops.ownerPID = 77
-	_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second)
-	if !errors.Is(err, errCaptureStale) {
-		t.Fatalf("error = %v, want stale capture", err)
+	_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, false)
+	if !errors.Is(err, errCaptureOwnerMismatch) {
+		t.Fatalf("error = %v, want clipboard-owner mismatch", err)
 	}
 	if containsString(ops.calls, "read") || containsString(ops.calls, "restore") {
 		t.Fatalf("unrelated clipboard value was read/restored: %v", ops.calls)
@@ -477,7 +551,7 @@ func TestCopySelectedTextRejectsUnrelatedClipboardWriter(t *testing.T) {
 func TestCopySelectedTextRestoresClipboardForEmptyStateAndEmptyCapture(t *testing.T) {
 	ops := freshCopyOps()
 	ops.previous, ops.previousPresent, ops.captured = "", false, ""
-	_, restored, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second)
+	_, restored, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, false)
 	if err == nil || !strings.Contains(err.Error(), "no selected text") {
 		t.Fatalf("error = %v", err)
 	}
@@ -494,7 +568,7 @@ func TestCopySelectedTextFailurePathsCleanUpAndDoNotExposeText(t *testing.T) {
 			if stage == "wait" {
 				ops.waitError = errors.New("listener failed")
 			}
-			_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second)
+			_, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 2*time.Second, false)
 			if err == nil {
 				t.Fatal("expected error")
 			}
@@ -513,10 +587,10 @@ func TestCopySelectedTextFailurePathsCleanUpAndDoNotExposeText(t *testing.T) {
 
 func TestCopySelectedTextRejectsInvalidTargetAndTimeout(t *testing.T) {
 	ops := freshCopyOps()
-	if _, _, err := copySelectedText(context.Background(), ops, 0, defaultSaveBinding, time.Second); err == nil {
+	if _, _, err := copySelectedText(context.Background(), ops, 0, defaultSaveBinding, time.Second, false); err == nil {
 		t.Fatal("zero target accepted")
 	}
-	if _, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 0); err == nil {
+	if _, _, err := copySelectedText(context.Background(), ops, 7, defaultSaveBinding, 0, false); err == nil {
 		t.Fatal("zero timeout accepted")
 	}
 	if len(ops.calls) != 0 {

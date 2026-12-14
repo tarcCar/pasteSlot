@@ -34,7 +34,77 @@ var (
 	postCopyMessageProc          = user32Paste.NewProc("PostMessageW")
 	errCaptureStale              = errors.New("capture result is stale")
 	errCaptureUnsupported        = errors.New("clipboard format is unsupported")
+	errClipboardNotPreservable   = errors.New("clipboard cannot be safely preserved")
+	errCaptureOwnerMismatch      = errors.New("clipboard owner does not match the selected target")
 )
+
+type captureOperationError struct {
+	cause                   error
+	clipboardMayHaveChanged bool
+	stage                   platform.FailureStage
+	targetProcessID         uint32
+	clipboardOwnerProcessID uint32
+}
+
+func (e *captureOperationError) Error() string { return e.cause.Error() }
+func (e *captureOperationError) Unwrap() error { return e.cause }
+
+func markClipboardMayHaveChanged(err error, changed bool) error {
+	if err == nil {
+		return nil
+	}
+	var captureErr *captureOperationError
+	if errors.As(err, &captureErr) {
+		captureErr.clipboardMayHaveChanged = captureErr.clipboardMayHaveChanged || changed
+		return captureErr
+	}
+	return &captureOperationError{cause: err, clipboardMayHaveChanged: changed}
+}
+
+func markCaptureStage(err error, stage platform.FailureStage) error {
+	if err == nil {
+		return nil
+	}
+	var captureErr *captureOperationError
+	if errors.As(err, &captureErr) {
+		if captureErr.stage == "" {
+			captureErr.stage = stage
+		}
+		return captureErr
+	}
+	return &captureOperationError{cause: err, stage: stage}
+}
+
+func captureFailureStage(err error) platform.FailureStage {
+	var captureErr *captureOperationError
+	if !errors.As(err, &captureErr) {
+		return ""
+	}
+	return captureErr.stage
+}
+
+func markClipboardOwnerMismatch(targetProcessID, clipboardOwnerProcessID uint32) error {
+	return &captureOperationError{
+		cause:                   errCaptureOwnerMismatch,
+		clipboardMayHaveChanged: true,
+		stage:                   platform.FailureStageClipboardOwner,
+		targetProcessID:         targetProcessID,
+		clipboardOwnerProcessID: clipboardOwnerProcessID,
+	}
+}
+
+func captureClipboardMayHaveChanged(err error) bool {
+	var captureErr *captureOperationError
+	return errors.As(err, &captureErr) && captureErr.clipboardMayHaveChanged
+}
+
+func captureClipboardOwnerMismatch(err error) (targetProcessID, clipboardOwnerProcessID uint32, ok bool) {
+	var captureErr *captureOperationError
+	if !errors.As(err, &captureErr) || !errors.Is(err, errCaptureOwnerMismatch) {
+		return 0, 0, false
+	}
+	return captureErr.targetProcessID, captureErr.clipboardOwnerProcessID, true
+}
 
 type copyCaptureOps interface {
 	createListener() (uintptr, func(), error)
@@ -50,7 +120,13 @@ type copyCaptureOps interface {
 	restoreClipboard(owner uintptr, text string, present bool, sequence, processID uint32) (bool, error)
 }
 
-func copySelectedText(ctx context.Context, ops copyCaptureOps, target uintptr, binding Binding, timeout time.Duration) (string, bool, error) {
+func copySelectedText(ctx context.Context, ops copyCaptureOps, target uintptr, binding Binding, timeout time.Duration, allowClipboardReplacement bool) (capturedText string, clipboardRestored bool, err error) {
+	stage := platform.FailureStageTargetResolution
+	defer func() {
+		if err != nil {
+			err = markCaptureStage(err, stage)
+		}
+	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -63,79 +139,110 @@ func copySelectedText(ctx context.Context, ops copyCaptureOps, target uintptr, b
 	if timeout <= 0 {
 		return "", false, errors.New("copy capture timeout must be positive")
 	}
+	stage = platform.FailureStageClipboardListener
 	owner, closeListener, err := ops.createListener()
 	if err != nil {
 		return "", false, fmt.Errorf("prepare clipboard listener: %w", err)
 	}
 	defer closeListener()
 
+	stage = platform.FailureStageClipboardSequence
 	beforeSnapshot := ops.sequence()
 	if beforeSnapshot == 0 {
 		return "", false, errCaptureUnsupported
 	}
-	previous, previousPresent, err := ops.snapshotClipboard(owner)
-	if err != nil {
-		return "", false, fmt.Errorf("clipboard cannot be safely preserved: %w", err)
+	var previous string
+	var previousPresent bool
+	snapshotSequence := beforeSnapshot
+	if !allowClipboardReplacement {
+		stage = platform.FailureStageClipboardSnapshot
+		previous, previousPresent, err = ops.snapshotClipboard(owner)
+		if err != nil {
+			if errors.Is(err, errClipboardNotPreservable) {
+				return "", false, fmt.Errorf("clipboard cannot be safely preserved: %w", err)
+			}
+			return "", false, fmt.Errorf("snapshot clipboard: %w", err)
+		}
+		stage = platform.FailureStageClipboardSequence
+		snapshotSequence = ops.sequence()
+		if snapshotSequence == 0 || snapshotSequence != beforeSnapshot {
+			return "", false, errCaptureStale
+		}
 	}
-	snapshotSequence := ops.sequence()
-	if snapshotSequence == 0 || snapshotSequence != beforeSnapshot {
-		return "", false, errCaptureStale
-	}
+	stage = platform.FailureStageTargetResolution
 	targetPID, err := ops.targetProcessID(target)
 	if err != nil {
 		return "", false, fmt.Errorf("copy target is no longer available: %w", err)
 	}
+	stage = platform.FailureStageClipboardSequence
 	before := ops.sequence()
 	if before == 0 || before != snapshotSequence {
 		return "", false, errCaptureStale
 	}
+	stage = platform.FailureStageShortcutRelease
 	if err := ops.releaseTrigger(binding); err != nil {
 		return "", false, fmt.Errorf("release save shortcut keys: %w", err)
 	}
+	stage = platform.FailureStageForegroundCheck
 	if err := ops.verifyForeground(target); err != nil {
 		return "", false, fmt.Errorf("copy target is no longer foreground: %w", err)
 	}
+	stage = platform.FailureStageCopyInput
 	if err := ops.sendCopy(target); err != nil {
-		return "", false, fmt.Errorf("request copy from target: %w", err)
+		return "", false, markClipboardMayHaveChanged(fmt.Errorf("request copy from target: %w", err), true)
 	}
+	stage = platform.FailureStageClipboardWait
 	changed, err := ops.waitForChange(ctx, before, timeout)
 	if err != nil {
-		return "", false, fmt.Errorf("wait for copied text: %w", err)
+		return "", false, markClipboardMayHaveChanged(fmt.Errorf("wait for copied text: %w", err), true)
 	}
 	if !changed {
-		return "", false, context.DeadlineExceeded
+		return "", false, markClipboardMayHaveChanged(context.DeadlineExceeded, true)
 	}
+	stage = platform.FailureStageClipboardSequence
 	if ops.sequence() == before {
-		return "", false, errCaptureStale
+		return "", false, markClipboardMayHaveChanged(errCaptureStale, true)
 	}
+	stage = platform.FailureStageClipboardOwner
 	if ownerPID := ops.clipboardOwnerProcessID(); ownerPID == 0 || ownerPID != targetPID {
-		return "", false, errCaptureStale
+		return "", false, markClipboardOwnerMismatch(targetPID, ownerPID)
 	}
+	stage = platform.FailureStageClipboardSequence
 	capturedSequence := ops.sequence()
 	if capturedSequence == 0 || capturedSequence == before {
-		return "", false, errCaptureStale
+		return "", false, markClipboardMayHaveChanged(errCaptureStale, true)
 	}
+	stage = platform.FailureStageClipboardRead
 	captured, readErr := ops.readClipboard(owner, capturedSequence, targetPID)
 	if errors.Is(readErr, errCaptureStale) {
-		return "", false, errCaptureStale
+		return "", false, markClipboardMayHaveChanged(errCaptureStale, true)
 	}
-	restored, restoreErr := ops.restoreClipboard(owner, previous, previousPresent, capturedSequence, targetPID)
+	if errors.Is(readErr, errCaptureOwnerMismatch) {
+		return "", false, markClipboardMayHaveChanged(readErr, true)
+	}
+	var restored bool
+	var restoreErr error
+	if !allowClipboardReplacement {
+		stage = platform.FailureStageClipboardRestore
+		restored, restoreErr = ops.restoreClipboard(owner, previous, previousPresent, capturedSequence, targetPID)
+	}
 	if readErr != nil && restoreErr != nil {
-		return "", false, errors.Join(fmt.Errorf("read freshly copied text: %w", readErr), fmt.Errorf("restore prior clipboard contents: %w", restoreErr))
+		return "", false, markClipboardMayHaveChanged(errors.Join(fmt.Errorf("read freshly copied text: %w", readErr), fmt.Errorf("restore prior clipboard contents: %w", restoreErr)), true)
 	}
 	if readErr != nil {
-		return "", false, fmt.Errorf("read freshly copied text: %w", readErr)
+		return "", false, markClipboardMayHaveChanged(fmt.Errorf("read freshly copied text: %w", readErr), allowClipboardReplacement || !restored)
 	}
 	if restoreErr != nil {
-		return "", false, fmt.Errorf("text was captured, but prior clipboard contents could not be restored: %w", restoreErr)
+		return "", false, markClipboardMayHaveChanged(fmt.Errorf("text was captured, but prior clipboard contents could not be restored: %w", restoreErr), true)
 	}
 	if captured == "" {
-		return "", restored, errors.New("copy produced no selected text")
+		stage = platform.FailureStageNoSelection
+		return "", restored, markClipboardMayHaveChanged(errors.New("copy produced no selected text"), !restored)
 	}
 	return captured, restored, nil
 }
 
-func (f *ForegroundAdapter) CaptureSelectedText(ctx context.Context, token platform.TargetToken) (platform.CaptureResult, error) {
+func (f *ForegroundAdapter) CaptureSelectedText(ctx context.Context, token platform.TargetToken, options platform.CaptureOptions) (platform.CaptureResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -144,13 +251,16 @@ func (f *ForegroundAdapter) CaptureSelectedText(ctx context.Context, token platf
 	}
 	target, err := f.registry.resolve(token)
 	if err != nil {
-		return platform.CaptureResult{}, platformFailure(platform.CapabilityCapture, "capture", platform.FailureStale)
+		return platform.CaptureResult{}, &platform.Failure{Capability: platform.CapabilityCapture, Operation: "capture", Kind: platform.FailureStale, Stage: platform.FailureStageTargetResolution}
 	}
-	binding, ok := f.takeSaveBinding(token)
+	binding, ok := f.lookupSaveBinding(token)
 	if !ok {
-		return platform.CaptureResult{}, platformFailure(platform.CapabilityCapture, "capture", platform.FailureStale)
+		return platform.CaptureResult{}, &platform.Failure{Capability: platform.CapabilityCapture, Operation: "capture", Kind: platform.FailureStale, Stage: platform.FailureStageTargetResolution}
 	}
-	text, restored, err := copySelectedText(ctx, &nativeCopyCaptureOps{}, target, binding, defaultCopyWait)
+	text, restored, err := copySelectedText(ctx, &nativeCopyCaptureOps{}, target, binding, defaultCopyWait, options.AllowClipboardReplacement)
+	if !errors.Is(err, errClipboardNotPreservable) {
+		f.takeSaveBinding(token)
+	}
 	if err != nil {
 		kind := platform.FailureFailed
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -162,10 +272,22 @@ func (f *ForegroundAdapter) CaptureSelectedText(ctx context.Context, token platf
 		if errors.Is(err, errCaptureStale) {
 			kind = platform.FailureStale
 		}
+		if errors.Is(err, errCaptureOwnerMismatch) {
+			kind = platform.FailureClipboardOwnerMismatch
+		}
 		if errors.Is(err, errCaptureUnsupported) {
 			kind = platform.FailureUnsupported
 		}
-		return platform.CaptureResult{}, platformFailure(platform.CapabilityCapture, "capture", kind)
+		if errors.Is(err, errClipboardNotPreservable) {
+			kind = platform.FailureClipboardNotPreservable
+		}
+		result := platform.CaptureResult{ClipboardMayHaveChanged: captureClipboardMayHaveChanged(err)}
+		failure := &platform.Failure{Capability: platform.CapabilityCapture, Operation: "capture", Kind: kind, Stage: captureFailureStage(err)}
+		if targetPID, ownerPID, ok := captureClipboardOwnerMismatch(err); ok {
+			failure.TargetProcessID = targetPID
+			failure.ClipboardOwnerProcessID = ownerPID
+		}
+		return result, failure
 	}
 	return platform.CaptureResult{Text: text, ClipboardRestored: restored}, nil
 }
@@ -212,7 +334,7 @@ func (*nativeCopyCaptureOps) snapshotClipboard(owner uintptr) (string, bool, err
 	}
 	for format != 0 {
 		if format != cfUnicodeText {
-			return "", false, errCaptureUnsupported
+			return "", false, errClipboardNotPreservable
 		}
 		format, _, _ = enumClipboardProc.Call(format)
 	}
@@ -307,18 +429,26 @@ func (o *nativeCopyCaptureOps) waitForChange(ctx context.Context, before uint32,
 
 func (o *nativeCopyCaptureOps) readClipboard(owner uintptr, sequence, processID uint32) (string, error) {
 	if err := openClipboard(owner); err != nil {
-		return "", err
+		return "", markCaptureStage(err, platform.FailureStageClipboardOpen)
 	}
 	defer closeClipboard()
-	if o.sequence() != sequence || o.clipboardOwnerProcessID() != processID {
+	if o.sequence() != sequence {
 		return "", errCaptureStale
+	}
+	ownerPID := o.clipboardOwnerProcessID()
+	if ownerPID != processID {
+		return "", markClipboardOwnerMismatch(processID, ownerPID)
 	}
 	text, err := readUnicodeClipboard()
 	if err != nil {
 		return "", err
 	}
-	if o.sequence() != sequence || o.clipboardOwnerProcessID() != processID {
+	if o.sequence() != sequence {
 		return "", errCaptureStale
+	}
+	ownerPID = o.clipboardOwnerProcessID()
+	if ownerPID != processID {
+		return "", markClipboardOwnerMismatch(processID, ownerPID)
 	}
 	return text, nil
 }

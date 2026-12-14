@@ -38,6 +38,8 @@ Users keep reusable strings such as email addresses, commands, templates, and pr
 
 Selected-text capture is best-effort: operating systems generally expose clipboard contents, not arbitrary selections. The implementation must validate that the copy action produced a fresh value before offering it for saving.
 
+On Windows, PasteSlot preserves an empty clipboard or a Unicode-text-only clipboard when it can verify ownership and sequence state. If other formats prevent safe preservation, it stops before requesting Ctrl+C and asks for one-time confirmation. Cancel makes no copy request and changes no slot. Continue allows PasteSlot to request a fresh target-owned Unicode copy without restoring the previous clipboard; the UI must state that limitation and must not claim restoration. This consent is per operation and is never saved as a preference. Save remains disabled in the normal build until the integrated Windows acceptance checks pass; the `pasteslot_save_acceptance` build tag is reserved for that acceptance run.
+
 ## 4. Functional requirements
 
 ### Slots and persistence
@@ -148,6 +150,7 @@ Build a disposable Windows prototype using a pinned GOUI release and minimal nat
 - Paste popup offers click and keyboard selection; cancel causes no clipboard or target-app changes.
 - Successful paste reaches the prior target in the tested supported cases; clipboard preservation behavior is verified and documented.
 - Save popup only writes text freshly captured by the explicit save flow; cancel and failed capture leave slots unchanged.
+- Unsupported Windows clipboard formats cause a pre-copy confirmation; declining leaves the clipboard and slots unchanged, while continuing requires fresh target ownership and reports that clipboard restoration was skipped.
 - Overwrite preference is honored.
 - Tray can open settings and quit cleanly; startup toggle matches the OS capability and actual state.
 - Invalid JSON does not replace active valid state or get silently overwritten.

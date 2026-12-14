@@ -208,17 +208,6 @@ func closeClipboard() {
 	closeClipboardProc.Call()
 }
 
-func readUnicodeClipboard() (string, error) {
-	text, present, err := readUnicodeClipboardState()
-	if err != nil {
-		return "", err
-	}
-	if !present {
-		return "", nil
-	}
-	return text, nil
-}
-
 func readUnicodeClipboardState() (string, bool, error) {
 	var format uintptr
 	present := false
@@ -235,25 +224,32 @@ func readUnicodeClipboardState() (string, bool, error) {
 	if !present {
 		return "", false, nil
 	}
+	text, err := readUnicodeClipboard()
+	return text, err == nil, err
+}
+
+// readUnicodeClipboard reads the Unicode representation of an open clipboard.
+// Callers taking a snapshot must first check whether they can preserve every format.
+func readUnicodeClipboard() (string, error) {
 	r, _, callErr := isClipboardFormatProc.Call(cfUnicodeText)
 	if r == 0 {
-		return "", false, errors.New("clipboard does not contain plain Unicode text; it was left unchanged")
+		return "", errors.New("clipboard does not contain plain Unicode text")
 	}
 	handle, _, callErr := getClipboardDataProc.Call(cfUnicodeText)
 	if handle == 0 {
-		return "", false, nativeCallError("GetClipboardData", callErr)
+		return "", nativeCallError("GetClipboardData", callErr)
 	}
 	size, _, callErr := globalSizeProc.Call(handle)
 	if size < 2 {
-		return "", false, nativeCallError("GlobalSize clipboard text", callErr)
+		return "", nativeCallError("GlobalSize clipboard text", callErr)
 	}
 	ptr, _, callErr := globalLockProc.Call(handle)
 	if ptr == 0 {
-		return "", false, nativeCallError("GlobalLock clipboard text", callErr)
+		return "", nativeCallError("GlobalLock clipboard text", callErr)
 	}
 	defer globalUnlockProc.Call(handle)
 	data := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), size/2)
-	return string(utf16.Decode(data[:utf16Length(data)])), true, nil
+	return string(utf16.Decode(data[:utf16Length(data)])), nil
 }
 
 func restoreUnicodeClipboard(text string, present bool) error {

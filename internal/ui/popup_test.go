@@ -169,10 +169,11 @@ func TestPopupSelectionDispatchesStableIDToCoordinatorByMode(t *testing.T) {
 	if got := coordinator.Dispatch(app.OpenPopup{Mode: app.ModeSave}); got.Err != nil {
 		t.Fatal(got.Err)
 	}
-	if got := coordinator.Dispatch(app.BeginCapture{}); got.Err != nil {
-		t.Fatal(got.Err)
+	capture := coordinator.Dispatch(app.BeginCapture{})
+	if capture.Err != nil || capture.Effect == nil {
+		t.Fatal(capture.Err)
 	}
-	if got := coordinator.Dispatch(app.CaptureSucceeded{Text: "captured text"}); got.Err != nil {
+	if got := coordinator.Dispatch(app.CaptureSucceeded{ID: capture.Effect.ID, Text: "captured text", ClipboardRestored: true}); got.Err != nil {
 		t.Fatal(got.Err)
 	}
 	var save app.Transition
@@ -193,10 +194,11 @@ func TestPopupEscapeCancellationLeavesCoordinatorConfigUnchanged(t *testing.T) {
 	if got := coordinator.Dispatch(app.OpenPopup{Mode: app.ModeSave}); got.Err != nil {
 		t.Fatal(got.Err)
 	}
-	if got := coordinator.Dispatch(app.BeginCapture{}); got.Err != nil {
-		t.Fatal(got.Err)
+	capture := coordinator.Dispatch(app.BeginCapture{})
+	if capture.Err != nil || capture.Effect == nil {
+		t.Fatal(capture.Err)
 	}
-	if got := coordinator.Dispatch(app.CaptureSucceeded{Text: "transient text"}); got.Err != nil {
+	if got := coordinator.Dispatch(app.CaptureSucceeded{ID: capture.Effect.ID, Text: "transient text", ClipboardRestored: true}); got.Err != nil {
 		t.Fatal(got.Err)
 	}
 	var cancelled app.Transition

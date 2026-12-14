@@ -21,6 +21,17 @@ $env:CGO_ENABLED = '0'
 go build -trimpath -ldflags="-s -w -H=windowsgui" -o pasteslot.exe ./cmd/pasteslot
 ```
 
+The normal Windows build keeps the save shortcut disabled until the native acceptance checks in `docs/SPEC.md` pass. To save text from Sublime Text or another editor today, copy the selection, open **Settings** in PasteSlot, paste into a slot’s **Text** field, and click **Save settings**.
+
+To build an executable for manual acceptance checks, add the acceptance tag:
+
+```powershell
+$env:CGO_ENABLED = '0'
+go build -tags=pasteslot_save_acceptance -trimpath -ldflags="-s -w -H=windowsgui" -o pasteslot-acceptance.exe ./cmd/pasteslot
+```
+
+Do not use the tagged executable as a regular build; automated tests and successful compilation do not establish native acceptance or Windows support.
+
 For a release build, set version provenance with Go linker flags. Keep the values free of spaces so PowerShell passes them as one argument:
 
 ```powershell
@@ -42,6 +53,6 @@ Run `pasteslot.exe -version` to display the embedded version, commit, and build 
 
 The shared core and configuration packages are present, while the executable remains a Windows-only prototype. Compilation is not a platform support claim. See `docs/TASKS.md` for the implementation and acceptance sequence.
 
-The current executable remains a proof-of-concept bootstrap with sample UI and Windows hotkey/copy/paste prototypes. It acquires a Windows-session named mutex before startup so a second process does not compete for native resources. The shared app core, tray lifecycle, and persistent configuration are not yet wired into this executable, and this behavior does not establish Windows product support.
+The executable wires the shared configuration, tray, paste workflow, settings, and Windows shortcut adapters. Selected-text saving remains gated behind the acceptance build tag while native save and paste checks are incomplete. This prototype and its successful builds do not establish Windows product support.
 
 Project requirements and implementation guidance are in [`docs/`](docs/).

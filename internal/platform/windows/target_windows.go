@@ -304,6 +304,13 @@ func (f *ForegroundAdapter) takeSaveBinding(token platform.TargetToken) (Binding
 	return binding, ok
 }
 
+func (f *ForegroundAdapter) lookupSaveBinding(token platform.TargetToken) (Binding, bool) {
+	f.bindingMu.Lock()
+	defer f.bindingMu.Unlock()
+	binding, ok := f.saveBindings[token]
+	return binding, ok
+}
+
 func (f *ForegroundAdapter) close() {
 	f.registry.close()
 	f.bindingMu.Lock()

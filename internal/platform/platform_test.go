@@ -30,7 +30,7 @@ func (foregroundFake) Restore(context.Context, platform.TargetToken) error   { r
 
 type captureFake struct{}
 
-func (captureFake) CaptureSelectedText(context.Context, platform.TargetToken) (platform.CaptureResult, error) {
+func (captureFake) CaptureSelectedText(context.Context, platform.TargetToken, platform.CaptureOptions) (platform.CaptureResult, error) {
 	return platform.CaptureResult{Text: "fresh sample", ClipboardRestored: true}, nil
 }
 
@@ -61,6 +61,8 @@ func TestFailureCategoriesAreInspectableWithoutParsing(t *testing.T) {
 		{"cancelled", platform.FailureCancelled, platform.ErrCancelled},
 		{"timeout", platform.FailureTimeout, platform.ErrTimeout},
 		{"stale capture", platform.FailureStale, platform.ErrStale},
+		{"clipboard not preservable", platform.FailureClipboardNotPreservable, platform.ErrClipboardNotPreservable},
+		{"clipboard owner mismatch", platform.FailureClipboardOwnerMismatch, platform.ErrClipboardOwnerMismatch},
 		{"ordinary failure", platform.FailureFailed, platform.ErrFailed},
 	}
 	for _, tt := range tests {

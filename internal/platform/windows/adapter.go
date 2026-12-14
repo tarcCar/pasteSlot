@@ -271,8 +271,8 @@ func (a *Adapter) PasteText(ctx context.Context, token platform.TargetToken, tex
 }
 
 // CaptureSelectedText explicitly requests one copy from a captured target.
-func (a *Adapter) CaptureSelectedText(ctx context.Context, token platform.TargetToken) (platform.CaptureResult, error) {
-	return a.foreground.CaptureSelectedText(ctx, token)
+func (a *Adapter) CaptureSelectedText(ctx context.Context, token platform.TargetToken, options platform.CaptureOptions) (platform.CaptureResult, error) {
+	return a.foreground.CaptureSelectedText(ctx, token, options)
 }
 
 var _ platform.Foreground = (*Adapter)(nil)
