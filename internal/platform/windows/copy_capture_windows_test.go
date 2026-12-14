@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -23,6 +24,7 @@ type fakeCopyCaptureOps struct {
 	advanceSequence bool
 	fail            string
 	waitError       error
+	onWait          func(context.Context)
 }
 
 func (f *fakeCopyCaptureOps) createListener() (uintptr, func(), error) {
@@ -62,8 +64,14 @@ func (f *fakeCopyCaptureOps) sendCopy(target uintptr) error {
 	}
 	return nil
 }
-func (f *fakeCopyCaptureOps) waitForChange(before uint32, timeout time.Duration) (bool, error) {
+func (f *fakeCopyCaptureOps) waitForChange(ctx context.Context, before uint32, timeout time.Duration) (bool, error) {
 	f.calls = append(f.calls, "wait")
+	if f.onWait != nil {
+		f.onWait(ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if timeout != 2*time.Second {
 		return false, errors.New("unexpected timeout")
 	}
@@ -102,12 +110,15 @@ func freshCopyOps() *fakeCopyCaptureOps {
 
 func TestCopySelectedTextAcceptsFreshTextAndRestoresClipboard(t *testing.T) {
 	ops := freshCopyOps()
-	got, err := copySelectedText(ops, 7, 2*time.Second)
+	got, restored, err := copySelectedText(context.Background(), ops, 7, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != "selected text" {
 		t.Fatalf("captured text = %q", got)
+	}
+	if !restored {
+		t.Fatal("clipboard restoration was not reported")
 	}
 	if ops.target != 7 {
 		t.Fatalf("copy target = %d, want 7", ops.target)
@@ -122,16 +133,17 @@ func TestCopySelectedTextRejectsStaleClipboardAndTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		name                     string
 		changed, advanceSequence bool
+		wantErr                  error
 	}{
-		{name: "timeout"},
-		{name: "unchanged notification", changed: true},
+		{name: "timeout", wantErr: context.DeadlineExceeded},
+		{name: "unchanged notification", changed: true, wantErr: errCaptureStale},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ops := freshCopyOps()
 			ops.changed, ops.advanceSequence = tc.changed, tc.advanceSequence
-			_, err := copySelectedText(ops, 7, 2*time.Second)
-			if err == nil || !strings.Contains(err.Error(), "timed out") {
-				t.Fatalf("error = %v", err)
+			_, _, err := copySelectedText(context.Background(), ops, 7, 2*time.Second)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("error = %v, want %v", err, tc.wantErr)
 			}
 			if strings.Contains(err.Error(), "old clipboard") || strings.Contains(err.Error(), "selected text") {
 				t.Fatalf("error exposes clipboard text: %v", err)
@@ -143,12 +155,41 @@ func TestCopySelectedTextRejectsStaleClipboardAndTimeout(t *testing.T) {
 	}
 }
 
+func TestCopySelectedTextHonorsCancellationBeforeNativeWork(t *testing.T) {
+	ops := freshCopyOps()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, err := copySelectedText(ctx, ops, 7, time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want cancellation", err)
+	}
+	if len(ops.calls) != 0 {
+		t.Fatalf("native work ran after cancellation: %v", ops.calls)
+	}
+}
+
+func TestCopySelectedTextCleansUpWhenCancelledDuringWait(t *testing.T) {
+	ops := freshCopyOps()
+	ctx, cancel := context.WithCancel(context.Background())
+	ops.onWait = func(context.Context) { cancel() }
+	_, _, err := copySelectedText(ctx, ops, 7, time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want cancellation", err)
+	}
+	if ops.calls[len(ops.calls)-1] != "close-listener" {
+		t.Fatalf("listener not cleaned up after cancellation: %v", ops.calls)
+	}
+	if containsString(ops.calls, "read") || containsString(ops.calls, "restore") {
+		t.Fatalf("clipboard was read or changed after cancellation: %v", ops.calls)
+	}
+}
+
 func TestCopySelectedTextRejectsUnrelatedClipboardWriter(t *testing.T) {
 	ops := freshCopyOps()
 	ops.ownerPID = 77
-	_, err := copySelectedText(ops, 7, 2*time.Second)
-	if err == nil || !strings.Contains(err.Error(), "outside the selected target") {
-		t.Fatalf("error = %v", err)
+	_, _, err := copySelectedText(context.Background(), ops, 7, 2*time.Second)
+	if !errors.Is(err, errCaptureStale) {
+		t.Fatalf("error = %v, want stale capture", err)
 	}
 	if containsString(ops.calls, "read") || containsString(ops.calls, "restore") {
 		t.Fatalf("unrelated clipboard value was read/restored: %v", ops.calls)
@@ -158,7 +199,7 @@ func TestCopySelectedTextRejectsUnrelatedClipboardWriter(t *testing.T) {
 func TestCopySelectedTextRestoresClipboardForEmptyStateAndEmptyCapture(t *testing.T) {
 	ops := freshCopyOps()
 	ops.previous, ops.previousPresent, ops.captured = "", false, ""
-	_, err := copySelectedText(ops, 7, 2*time.Second)
+	_, _, err := copySelectedText(context.Background(), ops, 7, 2*time.Second)
 	if err == nil || !strings.Contains(err.Error(), "no selected text") {
 		t.Fatalf("error = %v", err)
 	}
@@ -175,7 +216,7 @@ func TestCopySelectedTextFailurePathsCleanUpAndDoNotExposeText(t *testing.T) {
 			if stage == "wait" {
 				ops.waitError = errors.New("listener failed")
 			}
-			_, err := copySelectedText(ops, 7, 2*time.Second)
+			_, _, err := copySelectedText(context.Background(), ops, 7, 2*time.Second)
 			if err == nil {
 				t.Fatal("expected error")
 			}
@@ -194,10 +235,10 @@ func TestCopySelectedTextFailurePathsCleanUpAndDoNotExposeText(t *testing.T) {
 
 func TestCopySelectedTextRejectsInvalidTargetAndTimeout(t *testing.T) {
 	ops := freshCopyOps()
-	if _, err := copySelectedText(ops, 0, time.Second); err == nil {
+	if _, _, err := copySelectedText(context.Background(), ops, 0, time.Second); err == nil {
 		t.Fatal("zero target accepted")
 	}
-	if _, err := copySelectedText(ops, 7, 0); err == nil {
+	if _, _, err := copySelectedText(context.Background(), ops, 7, 0); err == nil {
 		t.Fatal("zero timeout accepted")
 	}
 	if len(ops.calls) != 0 {
