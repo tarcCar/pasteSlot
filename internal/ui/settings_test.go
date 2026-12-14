@@ -138,6 +138,46 @@ func TestSettingsSessionCancelRestoresActiveConfig(t *testing.T) {
 	}
 }
 
+func TestSettingsSessionAsyncFailureRetainsActiveAndDraftForRetry(t *testing.T) {
+	session, err := NewSettingsSession(config.Defaults(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := session.Draft()
+	candidate.Shortcuts.Paste.Key = "P"
+	candidate.Shortcuts.Save.Key = "S"
+	session.SetDraft(candidate)
+	submitted, err := session.BeginSave()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !session.Saving() || !reflect.DeepEqual(session.Active(), config.Defaults()) {
+		t.Fatal("asynchronous save changed active state before completion")
+	}
+	otherDraft := config.Defaults()
+	session.SetDraft(otherDraft)
+	session.Cancel()
+	if !reflect.DeepEqual(session.Draft(), candidate) {
+		t.Fatal("pending save allowed the draft to be replaced or canceled")
+	}
+	if _, err := session.BeginSave(); err == nil {
+		t.Fatal("concurrent asynchronous save was accepted")
+	}
+	session.CompleteSave(submitted, false, "Shortcut conflict; previous settings remain active.")
+	if session.Saving() || !reflect.DeepEqual(session.Active(), config.Defaults()) || !reflect.DeepEqual(session.Draft(), candidate) {
+		t.Fatal("failed asynchronous save did not retain active settings and draft")
+	}
+	session.SetDraft(candidate)
+	submitted, err = session.BeginSave()
+	if err != nil {
+		t.Fatalf("retry BeginSave() error = %v", err)
+	}
+	session.CompleteSave(submitted, true, "Settings saved and shortcuts updated.")
+	if !reflect.DeepEqual(session.Active(), candidate) || session.Status() != "Settings saved and shortcuts updated." {
+		t.Fatal("successful asynchronous retry did not commit candidate")
+	}
+}
+
 func TestSettingsApplyFieldsPreservesIDsAndParsesShortcuts(t *testing.T) {
 	candidate := config.Defaults()
 	fields := NewSettingsFields(candidate)

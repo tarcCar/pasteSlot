@@ -315,7 +315,7 @@ func (win32Registrar) RegisterHotKey(id int, binding Binding) error {
 		callErr = winapi.GetLastError()
 	}
 	if errors.Is(callErr, winapi.ERROR_HOTKEY_ALREADY_REGISTERED) {
-		return fmt.Errorf("shortcut is already registered by another application: %w", callErr)
+		return fmt.Errorf("shortcut is already registered by another application: %w", ErrShortcutConflict)
 	}
 	return fmt.Errorf("RegisterHotKey failed: %w", callErr)
 }

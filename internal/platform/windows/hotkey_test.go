@@ -8,7 +8,44 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"pasteslot/internal/config"
 )
+
+func TestBindingForPortableShortcut(t *testing.T) {
+	tests := []struct {
+		name     string
+		shortcut config.Shortcut
+		want     Binding
+	}{
+		{"ctrl shift letter", config.Shortcut{Modifiers: []config.Modifier{config.ModifierControl, config.ModifierShift}, Key: "V"}, Binding{Modifiers: modControl | modShift | modNoRepeat, Key: 'V'}},
+		{"alt digit", config.Shortcut{Modifiers: []config.Modifier{config.ModifierAlt}, Key: "7"}, Binding{Modifiers: modAlt | modNoRepeat, Key: '7'}},
+		{"meta function key", config.Shortcut{Modifiers: []config.Modifier{config.ModifierMeta}, Key: "F8"}, Binding{Modifiers: modWin | modNoRepeat, Key: 0x77}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := BindingForShortcut(tt.shortcut)
+			if err != nil {
+				t.Fatalf("BindingForShortcut() error = %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("BindingForShortcut() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBindingForPortableShortcutRejectsUnsupportedValues(t *testing.T) {
+	for _, shortcut := range []config.Shortcut{
+		{Modifiers: []config.Modifier{config.ModifierControl}, Key: ""},
+		{Modifiers: []config.Modifier{config.ModifierControl}, Key: "F12"},
+		{Modifiers: []config.Modifier{config.Modifier("hyper")}, Key: "V"},
+	} {
+		if _, err := BindingForShortcut(shortcut); err == nil {
+			t.Fatalf("BindingForShortcut(%+v) unexpectedly succeeded", shortcut)
+		}
+	}
+}
 
 func TestParseBinding(t *testing.T) {
 	got, err := ParseBinding(" ctrl + shift + f11 ")
@@ -72,7 +109,7 @@ func TestRegistryRetainsReplacementWhenRollbackFails(t *testing.T) {
 	}
 
 	err := registry.rebind(Paste, replacement)
-	if err == nil || !errors.Is(err, oldUnregisterErr) || !errors.Is(err, replacementUnregisterErr) {
+	if err == nil || !errors.Is(err, oldUnregisterErr) || !errors.Is(err, replacementUnregisterErr) || !errors.Is(err, ErrRebindRollback) {
 		t.Fatalf("rebind error = %v, want both unregister errors", err)
 	}
 	if _, ok := registry.owned[replacementID]; !ok {

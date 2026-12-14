@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"pasteslot/internal/config"
 )
 
 // Action identifies one of the prototype's global shortcuts.
@@ -15,6 +17,43 @@ const (
 	Paste Action = "paste"
 	Save  Action = "save"
 )
+
+// ErrShortcutConflict reports that Windows could not reserve a chord because
+// another application already owns it.
+var ErrShortcutConflict = errors.New("Windows shortcut is already registered")
+
+// ErrRebindRollback reports a failed native cleanup while replacing one
+// action's shortcut. The previous binding remains the active dispatch target,
+// but an unused native registration may still need process shutdown cleanup.
+var ErrRebindRollback = errors.New("Windows shortcut replacement cleanup failed")
+
+// BindingForShortcut converts a portable shortcut into Windows modifier flags
+// and a virtual key. Symbolic key support remains adapter-owned.
+func BindingForShortcut(shortcut config.Shortcut) (Binding, error) {
+	if len(shortcut.Modifiers) == 0 || strings.TrimSpace(shortcut.Key) == "" {
+		return Binding{}, errors.New("shortcut is incomplete")
+	}
+	var modifiers uint32
+	for _, modifier := range shortcut.Modifiers {
+		switch modifier {
+		case config.ModifierControl:
+			modifiers |= modControl
+		case config.ModifierAlt:
+			modifiers |= modAlt
+		case config.ModifierShift:
+			modifiers |= modShift
+		case config.ModifierMeta:
+			modifiers |= modWin
+		default:
+			return Binding{}, errors.New("shortcut contains an unsupported modifier")
+		}
+	}
+	key, ok := virtualKey(strings.ToUpper(shortcut.Key))
+	if !ok {
+		return Binding{}, errors.New("shortcut contains an unsupported key")
+	}
+	return Binding{Modifiers: modifiers | modNoRepeat, Key: key}, nil
+}
 
 // Binding is a Windows virtual key and its required modifiers.
 type Binding struct {
@@ -193,7 +232,7 @@ func (r *registry) rebind(action Action, binding Binding) error {
 			}
 			return errors.Join(
 				fmt.Errorf("unregister old %s shortcut: %w", action, err),
-				fmt.Errorf("roll back replacement shortcut: %w", rollbackErr),
+				fmt.Errorf("%w: roll back replacement shortcut: %w", ErrRebindRollback, rollbackErr),
 			)
 		}
 		delete(r.owned, current.id)
