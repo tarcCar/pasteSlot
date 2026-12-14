@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"runtime"
@@ -11,11 +12,13 @@ import (
 	"unsafe"
 
 	winapi "golang.org/x/sys/windows"
+	"pasteslot/internal/platform"
 )
 
 const (
 	wmClipboardUpdate = 0x031D
 	wmTimer           = 0x0113
+	wmCaptureCancel   = 0x8001
 	copyTimerID       = 1
 	defaultCopyWait   = 3 * time.Second
 )
@@ -28,6 +31,9 @@ var (
 	killTimerProc                = user32Paste.NewProc("KillTimer")
 	getClipboardOwnerProc        = user32Paste.NewProc("GetClipboardOwner")
 	getWindowThreadProcessIDProc = user32Paste.NewProc("GetWindowThreadProcessId")
+	postCopyMessageProc          = user32Paste.NewProc("PostMessageW")
+	errCaptureStale              = errors.New("capture result is stale")
+	errCaptureUnsupported        = errors.New("clipboard format is unsupported")
 )
 
 type copyCaptureOps interface {
@@ -37,68 +43,101 @@ type copyCaptureOps interface {
 	targetProcessID(target uintptr) (uint32, error)
 	clipboardOwnerProcessID() uint32
 	sendCopy(target uintptr) error
-	waitForChange(before uint32, timeout time.Duration) (bool, error)
+	waitForChange(ctx context.Context, before uint32, timeout time.Duration) (bool, error)
 	readClipboard(owner uintptr) (string, error)
 	restoreClipboard(owner uintptr, text string, present bool) error
 }
 
-// CopySelectedText requests one explicit Ctrl+C from target and returns only
-// text observed after a clipboard sequence change. The prior plain-text value
-// is restored when it can be represented safely by this prototype.
-func CopySelectedText(target uintptr) (string, error) {
-	return copySelectedText(&nativeCopyCaptureOps{}, target, defaultCopyWait)
-}
-
-func copySelectedText(ops copyCaptureOps, target uintptr, timeout time.Duration) (string, error) {
+func copySelectedText(ctx context.Context, ops copyCaptureOps, target uintptr, timeout time.Duration) (string, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	if target == 0 {
-		return "", errors.New("copy target is no longer available")
+		return "", false, errors.New("copy target is no longer available")
 	}
 	if timeout <= 0 {
-		return "", errors.New("copy capture timeout must be positive")
+		return "", false, errors.New("copy capture timeout must be positive")
 	}
 	owner, closeListener, err := ops.createListener()
 	if err != nil {
-		return "", fmt.Errorf("prepare clipboard listener: %w", err)
+		return "", false, fmt.Errorf("prepare clipboard listener: %w", err)
 	}
 	defer closeListener()
 
 	previous, previousPresent, err := ops.snapshotClipboard(owner)
 	if err != nil {
-		return "", fmt.Errorf("clipboard cannot be safely preserved: %w", err)
+		return "", false, fmt.Errorf("clipboard cannot be safely preserved: %w", err)
 	}
 	targetPID, err := ops.targetProcessID(target)
 	if err != nil {
-		return "", fmt.Errorf("copy target is no longer available: %w", err)
+		return "", false, fmt.Errorf("copy target is no longer available: %w", err)
 	}
 	before := ops.sequence()
 	if err := ops.sendCopy(target); err != nil {
-		return "", fmt.Errorf("request copy from target: %w", err)
+		return "", false, fmt.Errorf("request copy from target: %w", err)
 	}
-	changed, err := ops.waitForChange(before, timeout)
+	changed, err := ops.waitForChange(ctx, before, timeout)
 	if err != nil {
-		return "", fmt.Errorf("wait for copied text: %w", err)
+		return "", false, fmt.Errorf("wait for copied text: %w", err)
 	}
-	if !changed || ops.sequence() == before {
-		return "", errors.New("copy timed out without a fresh clipboard value")
+	if !changed {
+		return "", false, context.DeadlineExceeded
+	}
+	if ops.sequence() == before {
+		return "", false, errCaptureStale
 	}
 	if ownerPID := ops.clipboardOwnerProcessID(); ownerPID == 0 || ownerPID != targetPID {
-		return "", errors.New("clipboard changed outside the selected target; no text was saved")
+		return "", false, errCaptureStale
 	}
 	captured, readErr := ops.readClipboard(owner)
 	restoreErr := ops.restoreClipboard(owner, previous, previousPresent)
 	if readErr != nil && restoreErr != nil {
-		return "", errors.Join(fmt.Errorf("read freshly copied text: %w", readErr), fmt.Errorf("restore prior clipboard contents: %w", restoreErr))
+		return "", false, errors.Join(fmt.Errorf("read freshly copied text: %w", readErr), fmt.Errorf("restore prior clipboard contents: %w", restoreErr))
 	}
 	if readErr != nil {
-		return "", fmt.Errorf("read freshly copied text: %w", readErr)
+		return "", false, fmt.Errorf("read freshly copied text: %w", readErr)
 	}
 	if restoreErr != nil {
-		return "", fmt.Errorf("text was captured, but prior clipboard contents could not be restored: %w", restoreErr)
+		return "", false, fmt.Errorf("text was captured, but prior clipboard contents could not be restored: %w", restoreErr)
 	}
 	if captured == "" {
-		return "", errors.New("copy produced no selected text")
+		return "", false, errors.New("copy produced no selected text")
 	}
-	return captured, nil
+	return captured, true, nil
+}
+
+func (f *ForegroundAdapter) CaptureSelectedText(ctx context.Context, token platform.TargetToken) (platform.CaptureResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := contextFailure(ctx, platform.CapabilityCapture, "capture"); err != nil {
+		return platform.CaptureResult{}, err
+	}
+	target, err := f.registry.resolve(token)
+	if err != nil {
+		return platform.CaptureResult{}, platformFailure(platform.CapabilityCapture, "capture", platform.FailureStale)
+	}
+	text, restored, err := copySelectedText(ctx, &nativeCopyCaptureOps{}, target, defaultCopyWait)
+	if err != nil {
+		kind := platform.FailureFailed
+		if errors.Is(err, context.DeadlineExceeded) {
+			kind = platform.FailureTimeout
+		}
+		if errors.Is(err, context.Canceled) {
+			kind = platform.FailureCancelled
+		}
+		if errors.Is(err, errCaptureStale) {
+			kind = platform.FailureStale
+		}
+		if errors.Is(err, errCaptureUnsupported) {
+			kind = platform.FailureUnsupported
+		}
+		return platform.CaptureResult{}, platformFailure(platform.CapabilityCapture, "capture", kind)
+	}
+	return platform.CaptureResult{Text: text, ClipboardRestored: restored}, nil
 }
 
 type nativeCopyCaptureOps struct {
@@ -143,7 +182,7 @@ func (*nativeCopyCaptureOps) snapshotClipboard(owner uintptr) (string, bool, err
 	}
 	for format != 0 {
 		if format != cfUnicodeText {
-			return "", false, errors.New("clipboard contains unsupported formats; it was left unchanged")
+			return "", false, errCaptureUnsupported
 		}
 		format, _, _ = enumClipboardProc.Call(format)
 	}
@@ -190,7 +229,7 @@ func (o *nativeCopyCaptureOps) sendCopy(target uintptr) error {
 	return sendCtrlC()
 }
 
-func (o *nativeCopyCaptureOps) waitForChange(before uint32, timeout time.Duration) (bool, error) {
+func (o *nativeCopyCaptureOps) waitForChange(ctx context.Context, before uint32, timeout time.Duration) (bool, error) {
 	milliseconds := timeout.Milliseconds()
 	if milliseconds < 1 {
 		milliseconds = 1
@@ -200,6 +239,8 @@ func (o *nativeCopyCaptureOps) waitForChange(before uint32, timeout time.Duratio
 		return false, nativeCallError("SetTimer clipboard timeout", callErr)
 	}
 	defer killTimerProc.Call(o.window, timer)
+	stopCancel := context.AfterFunc(ctx, func() { postCopyMessageProc.Call(o.window, wmCaptureCancel, 0, 0) })
+	defer stopCancel()
 	for {
 		var msg message
 		result, _, callErr := getMessageProc.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
@@ -212,6 +253,9 @@ func (o *nativeCopyCaptureOps) waitForChange(before uint32, timeout time.Duratio
 		}
 		if msg.message == wmTimer && msg.wParam == timer {
 			return false, nil
+		}
+		if msg.message == wmCaptureCancel {
+			return false, ctx.Err()
 		}
 		if msg.message == wmClipboardUpdate && o.sequence() != before {
 			return true, nil
