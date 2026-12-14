@@ -33,12 +33,19 @@ var (
 
 // Event is a message delivered by RegisterHotKey and the Windows message loop.
 type Event struct {
-	Action Action
-	Target platform.TargetToken
+	Action        Action
+	Target        platform.TargetToken
+	TargetFailure platform.FailureKind
 }
 
-func captureHotkeyTarget(action Action, capture func() platform.TargetToken) Event {
-	return Event{Action: action, Target: capture()}
+func captureHotkeyTarget(action Action, capture func() (platform.TargetToken, error)) Event {
+	token, err := capture()
+	event := Event{Action: action, Target: token}
+	var failure *platform.Failure
+	if errors.As(err, &failure) {
+		event.TargetFailure = failure.Kind
+	}
+	return event
 }
 
 // Adapter owns global hotkey registrations on a dedicated Windows message thread.
@@ -219,8 +226,7 @@ func (a *Adapter) messageThread() {
 		case wmHotkey:
 			if action, ok := registry.actionForID(int(msg.wParam)); ok {
 				hwnd := uintptr(winapi.GetForegroundWindow())
-				token, _ := a.foreground.tokenFor(hwnd)
-				event := captureHotkeyTarget(action, func() platform.TargetToken { return token })
+				event := captureHotkeyTarget(action, func() (platform.TargetToken, error) { return a.foreground.tokenFor(hwnd) })
 				select {
 				case a.events <- event:
 				default:
@@ -254,6 +260,7 @@ var _ platform.Foreground = (*Adapter)(nil)
 var _ platform.TextPaster = (*Adapter)(nil)
 
 func (a *Adapter) finish() {
+	a.foreground.close()
 	a.failPending(errors.New("Windows shortcut adapter stopped before completing the command"))
 	for {
 		select {

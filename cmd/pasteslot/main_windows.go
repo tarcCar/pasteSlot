@@ -182,7 +182,11 @@ func runOwned() error {
 						app.Post(func() {
 							currentTarget = event.Target
 							if currentTarget == "" {
-								lastAction.Set("Paste shortcut received no foreground target.")
+								if event.TargetFailure == contract.FailurePermissionDenied {
+									lastAction.Set("Paste target could not be captured because Windows denied access to that window.")
+								} else {
+									lastAction.Set("Paste shortcut received no usable foreground target.")
+								}
 								return
 							}
 							if err := openSampleMenu(app, event.Action, state); err != nil {
@@ -383,19 +387,7 @@ func slotMenu(app ui.App, mode string, state sampleMenuState) []*ui.MenuItemView
 						return state.paster.PasteText(context.Background(), target, slotText)
 					},
 					func(result contract.PasteResult, err error) {
-						if result.TextDelivered && result.ClipboardRestored {
-							if err != nil {
-								state.lastAction.Set("Text was pasted and clipboard contents were restored; the operation ended early.")
-							} else {
-								state.lastAction.Set("Pasted the " + slotName + " sample slot; previous clipboard contents were restored.")
-							}
-							return
-						}
-						if result.TextDelivered {
-							state.lastAction.Set("Text was pasted, but clipboard contents changed or could not be restored.")
-							return
-						}
-						state.lastAction.Set("Paste failed.")
+						state.lastAction.Set(pasteCompletionMessage(slotName, result, err))
 					},
 				)
 			}))
@@ -428,6 +420,25 @@ func slotMenu(app ui.App, mode string, state sampleMenuState) []*ui.MenuItemView
 		))
 	}
 	return items
+}
+
+func pasteCompletionMessage(slotName string, result contract.PasteResult, err error) string {
+	if result.TextDeliveryAmbiguous {
+		if result.ClipboardRestored {
+			return "Paste may have occurred after partial input. Check the target before retrying."
+		}
+		return "Paste may have occurred after partial input. Check the target and clipboard before retrying."
+	}
+	if result.TextDelivered && result.ClipboardRestored {
+		if err != nil {
+			return "Text was pasted and clipboard contents were restored; the operation ended early."
+		}
+		return "Pasted the " + slotName + " sample slot; previous clipboard contents were restored."
+	}
+	if result.TextDelivered {
+		return "Text was pasted, but clipboard contents changed or could not be restored."
+	}
+	return "Paste failed before text delivery."
 }
 
 func snapshotSlotForPaste(slot *sampleSlot) (name, text string) {

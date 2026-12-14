@@ -22,8 +22,16 @@ type pasteOps interface {
 	snapshotAndWrite(owner uintptr, text string) (clipboardSnapshot, error)
 	restore(owner uintptr, snapshot clipboardSnapshot) (bool, error)
 	focus(target uintptr) error
-	sendCtrlV() (bool, error)
+	sendCtrlV() (inputDelivery, error)
 }
+
+type inputDelivery uint8
+
+const (
+	inputNotDelivered inputDelivery = iota
+	inputDeliveryAmbiguous
+	inputDelivered
+)
 
 func (f *ForegroundAdapter) PasteText(ctx context.Context, token platform.TargetToken, text string) (platform.PasteResult, error) {
 	if ctx == nil {
@@ -99,9 +107,17 @@ func pasteWithContext(ctx context.Context, ops pasteOps, target uintptr, text st
 	if err := contextFailure(ctx, platform.CapabilityPaste, "paste"); err != nil {
 		return result, errors.Join(err, restore())
 	}
-	delivered, sendErr := ops.sendCtrlV()
-	result.TextDelivered = delivered
-	if sendErr != nil || !delivered {
+	if targetStillValid != nil && !targetStillValid() {
+		return result, errors.Join(platformFailure(platform.CapabilityPaste, "target", platform.FailureStale), restore())
+	}
+	delivery, sendErr := ops.sendCtrlV()
+	switch delivery {
+	case inputDelivered:
+		result.TextDelivered = true
+	case inputDeliveryAmbiguous:
+		result.TextDeliveryAmbiguous = true
+	}
+	if sendErr != nil || delivery != inputDelivered {
 		return result, errors.Join(platformFailure(platform.CapabilityPaste, "input", platform.FailureFailed), restore())
 	}
 	if wait != nil {

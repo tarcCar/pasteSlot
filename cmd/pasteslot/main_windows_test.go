@@ -807,3 +807,15 @@ func (s *shortcutRegistrations) matches(cfg config.Config) bool {
 	}
 	return true
 }
+
+func TestPasteCompletionMessageWarnsBeforeRetryAfterAmbiguousInput(t *testing.T) {
+	for _, restored := range []bool{true, false} {
+		message := pasteCompletionMessage("Slot 1", contract.PasteResult{TextDeliveryAmbiguous: true, ClipboardRestored: restored}, contract.ErrFailed)
+		if !strings.Contains(message, "may have occurred") || !strings.Contains(message, "Check the target") || !strings.Contains(message, "before retrying") {
+			t.Errorf("message = %q, want ambiguous delivery and retry guidance", message)
+		}
+		if strings.Contains(message, "Paste failed") || strings.Contains(message, "Pasted the Slot 1") {
+			t.Errorf("message = %q, should not claim failure or definite delivery", message)
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"pasteslot/internal/platform"
 )
@@ -19,6 +20,7 @@ type fakePasteOps struct {
 	present        bool
 	fail           string
 	clipboardOwned bool
+	delivery       inputDelivery
 }
 
 func (f *fakePasteOps) createClipboardOwner() (uintptr, func(), error) {
@@ -62,26 +64,43 @@ func (f *fakePasteOps) focus(target uintptr) error {
 	return nil
 }
 
-func (f *fakePasteOps) sendCtrlV() (bool, error) {
+func (f *fakePasteOps) sendCtrlV() (inputDelivery, error) {
 	f.calls = append(f.calls, "send")
 	if f.fail == "send" {
-		return false, errors.New("partial send")
+		return inputNotDelivered, errors.New("input not delivered")
 	}
-	return true, nil
+	if f.delivery != inputNotDelivered {
+		return f.delivery, nil
+	}
+	return inputDelivered, nil
 }
 
 type fakeForegroundOps struct {
 	currentTarget uintptr
 	identities    map[uintptr]targetIdentity
+	failMarker    bool
 	focused       uintptr
 	focusCalls    int
 	failFocus     bool
+	removedMarks  []targetRecord
 }
 
 func (f *fakeForegroundOps) current() uintptr { return f.currentTarget }
-func (f *fakeForegroundOps) identify(target uintptr) (targetIdentity, bool) {
+func (f *fakeForegroundOps) identify(target uintptr, installMarker bool) (targetIdentity, platform.FailureKind) {
+	if installMarker && f.failMarker {
+		return targetIdentity{}, platform.FailurePermissionDenied
+	}
 	identity, ok := f.identities[target]
-	return identity, ok
+	if !ok {
+		return targetIdentity{}, platform.FailureStale
+	}
+	return identity, ""
+}
+func (f *fakeForegroundOps) removeInstanceMarker(target, instance uintptr) {
+	f.removedMarks = append(f.removedMarks, targetRecord{hwnd: target, identity: targetIdentity{instance: instance}})
+	if current, ok := f.identities[target]; ok && current.instance == instance {
+		delete(f.identities, target)
+	}
 }
 func (f *fakeForegroundOps) focus(target uintptr) error {
 	f.focusCalls++
@@ -93,7 +112,7 @@ func (f *fakeForegroundOps) focus(target uintptr) error {
 }
 
 func newTestForeground(paste pasteOps) (*ForegroundAdapter, *fakeForegroundOps) {
-	ops := &fakeForegroundOps{currentTarget: 42, identities: map[uintptr]targetIdentity{42: {threadID: 10, processID: 20}}}
+	ops := &fakeForegroundOps{currentTarget: 42, identities: map[uintptr]targetIdentity{42: {threadID: 10, processID: 20, instance: 100}}}
 	return newForegroundAdapterWithOps(ops, paste), ops
 }
 
@@ -132,7 +151,7 @@ func TestForegroundRejectsInvalidStaleAndZeroTargets(t *testing.T) {
 			t.Errorf("Restore(%q) error = %v, want stale target", token, err)
 		}
 	}
-	ops.identities[42] = targetIdentity{threadID: 11, processID: 21}
+	ops.identities[42] = targetIdentity{threadID: 11, processID: 21, instance: 101}
 	if err := foreground.Restore(context.Background(), oldToken); !errors.Is(err, platform.ErrStale) {
 		t.Errorf("Restore(stale HWND) error = %v, want stale target", err)
 	}
@@ -169,12 +188,80 @@ func TestTargetRegistryBoundsRememberedTokens(t *testing.T) {
 
 func TestHotkeyEventCarriesOpaqueTargetToken(t *testing.T) {
 	calls := 0
-	event := captureHotkeyTarget(Paste, func() platform.TargetToken {
+	event := captureHotkeyTarget(Paste, func() (platform.TargetToken, error) {
 		calls++
-		return "opaque-target-token"
+		return "opaque-target-token", nil
 	})
 	if calls != 1 || event.Action != Paste || event.Target != "opaque-target-token" {
 		t.Fatalf("event = %+v, capture calls = %d", event, calls)
+	}
+}
+
+func TestHotkeyEventPreservesContentFreeTargetCaptureFailure(t *testing.T) {
+	event := captureHotkeyTarget(Paste, func() (platform.TargetToken, error) {
+		return "", platformFailure(platform.CapabilityForeground, "capture", platform.FailurePermissionDenied)
+	})
+	if event.Target != "" || event.TargetFailure != platform.FailurePermissionDenied {
+		t.Fatalf("event = %+v, want permission-denied target status", event)
+	}
+}
+
+func TestForegroundRejectsRecycledWindowWithSameProcessAndThread(t *testing.T) {
+	ops := &fakeForegroundOps{
+		currentTarget: 42,
+		identities: map[uintptr]targetIdentity{
+			42: {threadID: 10, processID: 20, instance: 100},
+		},
+	}
+	paste := &fakePasteOps{}
+	foreground := newForegroundAdapterWithOps(ops, paste)
+	token, err := foreground.Capture(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The original HWND has been destroyed and the same numeric handle reused
+	// by a window on the same process/thread. Its instance marker differs.
+	ops.identities[42] = targetIdentity{threadID: 10, processID: 20, instance: 101}
+	result, err := foreground.PasteText(context.Background(), token, "sample text")
+	if !errors.Is(err, platform.ErrStale) || result != (platform.PasteResult{}) {
+		t.Fatalf("PasteText(recycled HWND) = %+v, %v; want stale token before mutation", result, err)
+	}
+	if ops.focusCalls != 0 || len(paste.calls) != 0 {
+		t.Fatalf("focus calls = %d, paste calls = %v; want no focus or clipboard/input operations", ops.focusCalls, paste.calls)
+	}
+}
+
+func TestForegroundCaptureFailsClosedWhenWindowMarkerIsDenied(t *testing.T) {
+	foreground, ops := newTestForeground(&fakePasteOps{})
+	ops.failMarker = true
+	token, err := foreground.Capture(context.Background())
+	if token != "" || !errors.Is(err, platform.ErrPermissionDenied) {
+		t.Fatalf("Capture() = %q, %v; want permission denied with no token", token, err)
+	}
+}
+
+func TestTargetRegistryRemovesMarkersOnEvictionAndClose(t *testing.T) {
+	ops := &fakeForegroundOps{identities: make(map[uintptr]targetIdentity)}
+	registry := newTargetRegistry(ops.identify, ops.removeInstanceMarker)
+	ops.identities[1] = targetIdentity{threadID: 1, processID: 1, instance: 11}
+	if _, err := registry.add(1); err != nil {
+		t.Fatal(err)
+	}
+	for hwnd := uintptr(2); hwnd <= maxRememberedTargets+1; hwnd++ {
+		ops.identities[hwnd] = targetIdentity{threadID: 1, processID: 1, instance: hwnd + 10}
+		if _, err := registry.add(hwnd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(ops.removedMarks) != 1 || ops.removedMarks[0].hwnd != 1 || ops.removedMarks[0].identity.instance != 11 {
+		t.Fatalf("eviction removals = %+v, want marker for evicted HWND 1", ops.removedMarks)
+	}
+	registry.close()
+	if !registry.closed || len(registry.targets) != 0 || len(ops.removedMarks) != maxRememberedTargets+1 {
+		t.Fatalf("closed=%v targets=%d removed=%d; want closed, empty registry, and one removal per tracked window", registry.closed, len(registry.targets), len(ops.removedMarks))
+	}
+	if _, err := registry.add(2); !errors.Is(err, platform.ErrStale) {
+		t.Fatalf("add after close error = %v, want stale failure", err)
 	}
 }
 
@@ -288,6 +375,96 @@ func TestPasteWithContextReportsRestoreFailureAfterDelivery(t *testing.T) {
 	if strings.Contains(err.Error(), "private clipboard") || strings.Contains(err.Error(), "sample text") {
 		t.Fatalf("error leaked clipboard or slot data: %v", err)
 	}
+}
+
+func TestPasteWithContextReportsAmbiguousInputDelivery(t *testing.T) {
+	ops := &fakePasteOps{previous: "previous clipboard", present: true, delivery: inputDeliveryAmbiguous}
+	result, err := runPaste(context.Background(), ops, 42, nil)
+	if err == nil || result != (platform.PasteResult{TextDeliveryAmbiguous: true, ClipboardRestored: true}) {
+		t.Fatalf("paste = %+v, %v; want ambiguous delivery with restored clipboard", result, err)
+	}
+	want := []string{"owner", "snapshot-write", "focus", "send", "restore", "close-owner"}
+	if !reflect.DeepEqual(ops.calls, want) {
+		t.Fatalf("calls = %v, want %v", ops.calls, want)
+	}
+}
+
+type fakeInputSender struct {
+	counts  []uintptr
+	errors  []error
+	batches [][]input
+	index   int
+}
+
+func (f *fakeInputSender) send(inputs []input) (uintptr, error) {
+	batch := append([]input(nil), inputs...)
+	f.batches = append(f.batches, batch)
+	index := f.index
+	f.index++
+	if index >= len(f.counts) {
+		return 0, errors.New("unexpected input batch")
+	}
+	var err error
+	if index < len(f.errors) {
+		err = f.errors[index]
+	}
+	return f.counts[index], err
+}
+
+func TestSendCtrlVReportsPartialPrefixesAndReleasesPressedKeys(t *testing.T) {
+	tests := []struct {
+		inserted     uintptr
+		wantDelivery inputDelivery
+		wantRelease  []keyboardInput
+	}{
+		{inserted: 0, wantDelivery: inputNotDelivered},
+		{inserted: 1, wantDelivery: inputNotDelivered, wantRelease: []keyboardInput{{VirtualKey: virtualKeyCtrl, Flags: keyUp}}},
+		{inserted: 2, wantDelivery: inputDeliveryAmbiguous, wantRelease: []keyboardInput{{VirtualKey: virtualKeyV, Flags: keyUp}, {VirtualKey: virtualKeyCtrl, Flags: keyUp}}},
+		{inserted: 3, wantDelivery: inputDeliveryAmbiguous, wantRelease: []keyboardInput{{VirtualKey: virtualKeyCtrl, Flags: keyUp}}},
+		{inserted: 4, wantDelivery: inputDelivered},
+	}
+	for _, tc := range tests {
+		t.Run(string(rune('0'+tc.inserted)), func(t *testing.T) {
+			counts := []uintptr{tc.inserted}
+			if len(tc.wantRelease) != 0 {
+				counts = append(counts, uintptr(len(tc.wantRelease)))
+			}
+			sender := &fakeInputSender{counts: counts}
+			got, err := sendCtrlVWith(sender.send, ctrlVInputs())
+			if got != tc.wantDelivery {
+				t.Fatalf("delivery = %v, want %v", got, tc.wantDelivery)
+			}
+			if (tc.inserted < 4) != (err != nil) {
+				t.Fatalf("error = %v; want error when inserted count is %d", err, tc.inserted)
+			}
+			if len(sender.batches) != 1+btoi(len(tc.wantRelease) != 0) {
+				t.Fatalf("input batches = %d, want initial batch plus required cleanup", len(sender.batches))
+			}
+			if len(sender.batches[0]) != 4 {
+				t.Fatalf("initial event count = %d, want 4", len(sender.batches[0]))
+			}
+			if len(tc.wantRelease) == 0 {
+				return
+			}
+			release := sender.batches[1]
+			if len(release) != len(tc.wantRelease) {
+				t.Fatalf("release events = %d, want %d", len(release), len(tc.wantRelease))
+			}
+			for i, event := range release {
+				gotKey := *(*keyboardInput)(unsafe.Pointer(&event.Data[0]))
+				if gotKey.VirtualKey != tc.wantRelease[i].VirtualKey || gotKey.Flags != tc.wantRelease[i].Flags {
+					t.Errorf("release event %d = %+v, want %+v", i, gotKey, tc.wantRelease[i])
+				}
+			}
+		})
+	}
+}
+
+func btoi(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func TestPasteWithContextCancellationDuringWaitRestoresAfterDelivery(t *testing.T) {

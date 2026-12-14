@@ -102,27 +102,80 @@ func (nativePasteOps) focus(target uintptr) error {
 	return nil
 }
 
-func (nativePasteOps) sendCtrlV() (bool, error) {
+func (nativePasteOps) sendCtrlV() (inputDelivery, error) {
+	return sendCtrlVWith(sendNativeInputs, ctrlVInputs())
+}
+
+func ctrlVInputs() [4]input {
 	inputs := [4]input{{Type: inputKeyboard}, {Type: inputKeyboard}, {Type: inputKeyboard}, {Type: inputKeyboard}}
 	inputs[0].setKey(virtualKeyCtrl, 0)
 	inputs[1].setKey(virtualKeyV, 0)
 	inputs[2].setKey(virtualKeyV, keyUp)
 	inputs[3].setKey(virtualKeyCtrl, keyUp)
-	r, _, callErr := sendInputProc.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
-	if r != uintptr(len(inputs)) {
-		release := [2]input{{Type: inputKeyboard}, {Type: inputKeyboard}}
-		release[0].setKey(virtualKeyV, keyUp)
-		release[1].setKey(virtualKeyCtrl, keyUp)
-		sendInputProc.Call(uintptr(len(release)), uintptr(unsafe.Pointer(&release[0])), unsafe.Sizeof(release[0]))
-		if callErr == syscall.Errno(0) {
-			callErr = winapi.GetLastError()
-		}
-		if callErr == syscall.Errno(0) {
-			callErr = errors.New("injected input was incomplete")
-		}
-		return false, fmt.Errorf("SendInput inserted an incomplete event sequence: %w", callErr)
+	return inputs
+}
+
+type inputSendFunc func([]input) (uintptr, error)
+
+func sendNativeInputs(inputs []input) (uintptr, error) {
+	if len(inputs) == 0 {
+		return 0, nil
 	}
-	return true, nil
+	r, _, callErr := sendInputProc.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
+	if r == uintptr(len(inputs)) {
+		return r, nil
+	}
+	if callErr == syscall.Errno(0) {
+		callErr = winapi.GetLastError()
+	}
+	if callErr == syscall.Errno(0) {
+		callErr = errors.New("injected input was incomplete")
+	}
+	return r, fmt.Errorf("SendInput inserted an incomplete event sequence: %w", callErr)
+}
+
+func sendCtrlVWith(send inputSendFunc, inputs [4]input) (inputDelivery, error) {
+	inserted, sendErr := send(inputs[:])
+	if inserted > uintptr(len(inputs)) {
+		inserted = uintptr(len(inputs))
+	}
+	if inserted == uintptr(len(inputs)) {
+		return inputDelivered, sendErr
+	}
+
+	delivery := inputNotDelivered
+	if inserted >= 2 {
+		delivery = inputDeliveryAmbiguous
+	}
+	var release [2]input
+	releaseCount := 0
+	if inserted == 1 {
+		release[releaseCount].Type = inputKeyboard
+		release[releaseCount].setKey(virtualKeyCtrl, keyUp)
+		releaseCount++
+	} else if inserted == 2 {
+		release[releaseCount].Type = inputKeyboard
+		release[releaseCount].setKey(virtualKeyV, keyUp)
+		releaseCount++
+		release[releaseCount].Type = inputKeyboard
+		release[releaseCount].setKey(virtualKeyCtrl, keyUp)
+		releaseCount++
+	} else if inserted == 3 {
+		release[releaseCount].Type = inputKeyboard
+		release[releaseCount].setKey(virtualKeyCtrl, keyUp)
+		releaseCount++
+	}
+	if releaseCount != 0 {
+		cleaned, cleanupErr := send(release[:releaseCount])
+		if cleaned != uintptr(releaseCount) && cleanupErr == nil {
+			cleanupErr = errors.New("input key release was incomplete")
+		}
+		sendErr = errors.Join(sendErr, cleanupErr)
+	}
+	if sendErr == nil {
+		sendErr = errors.New("input event sequence was incomplete")
+	}
+	return delivery, sendErr
 }
 
 type input struct {
