@@ -263,6 +263,11 @@ func (r *registry) actionForID(id int) (Action, bool) {
 	return "", false
 }
 
+func (r *registry) bindingForAction(action Action) (Binding, bool) {
+	current, ok := r.byAction[action]
+	return current.binding, ok
+}
+
 // remove unregisters the current action binding. Unknown actions are rejected;
 // known actions without a current binding are already removed.
 func (r *registry) remove(action Action) error {

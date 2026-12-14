@@ -42,13 +42,15 @@ type copyCaptureOps interface {
 	sequence() uint32
 	targetProcessID(target uintptr) (uint32, error)
 	clipboardOwnerProcessID() uint32
+	releaseTrigger(binding Binding) error
+	verifyForeground(target uintptr) error
 	sendCopy(target uintptr) error
 	waitForChange(ctx context.Context, before uint32, timeout time.Duration) (bool, error)
 	readClipboard(owner uintptr, sequence, processID uint32) (string, error)
 	restoreClipboard(owner uintptr, text string, present bool, sequence, processID uint32) (bool, error)
 }
 
-func copySelectedText(ctx context.Context, ops copyCaptureOps, target uintptr, timeout time.Duration) (string, bool, error) {
+func copySelectedText(ctx context.Context, ops copyCaptureOps, target uintptr, binding Binding, timeout time.Duration) (string, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -86,6 +88,12 @@ func copySelectedText(ctx context.Context, ops copyCaptureOps, target uintptr, t
 	before := ops.sequence()
 	if before == 0 || before != snapshotSequence {
 		return "", false, errCaptureStale
+	}
+	if err := ops.releaseTrigger(binding); err != nil {
+		return "", false, fmt.Errorf("release save shortcut keys: %w", err)
+	}
+	if err := ops.verifyForeground(target); err != nil {
+		return "", false, fmt.Errorf("copy target is no longer foreground: %w", err)
 	}
 	if err := ops.sendCopy(target); err != nil {
 		return "", false, fmt.Errorf("request copy from target: %w", err)
@@ -138,7 +146,11 @@ func (f *ForegroundAdapter) CaptureSelectedText(ctx context.Context, token platf
 	if err != nil {
 		return platform.CaptureResult{}, platformFailure(platform.CapabilityCapture, "capture", platform.FailureStale)
 	}
-	text, restored, err := copySelectedText(ctx, &nativeCopyCaptureOps{}, target, defaultCopyWait)
+	binding, ok := f.takeSaveBinding(token)
+	if !ok {
+		return platform.CaptureResult{}, platformFailure(platform.CapabilityCapture, "capture", platform.FailureStale)
+	}
+	text, restored, err := copySelectedText(ctx, &nativeCopyCaptureOps{}, target, binding, defaultCopyWait)
 	if err != nil {
 		kind := platform.FailureFailed
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -241,10 +253,22 @@ func (o *nativeCopyCaptureOps) sendCopy(target uintptr) error {
 	if o.window == 0 || target == 0 {
 		return errors.New("copy target or listener is unavailable")
 	}
-	if uintptr(winapi.GetForegroundWindow()) != target {
+	return sendCtrlC()
+}
+
+func (*nativeCopyCaptureOps) verifyForeground(target uintptr) error {
+	if target == 0 || uintptr(winapi.GetForegroundWindow()) != target {
 		return errors.New("copy target is no longer foreground")
 	}
-	return sendCtrlC()
+	return nil
+}
+
+func (*nativeCopyCaptureOps) releaseTrigger(binding Binding) error {
+	inputs, err := triggerKeyReleases(binding)
+	if err != nil {
+		return err
+	}
+	return releaseTriggerInputs(sendNativeCopyInputs, inputs)
 }
 
 func (o *nativeCopyCaptureOps) waitForChange(ctx context.Context, before uint32, timeout time.Duration) (bool, error) {
@@ -322,25 +346,132 @@ func (o *nativeCopyCaptureOps) restoreClipboard(owner uintptr, text string, pres
 	return true, nil
 }
 
+func sendNativeCopyInputs(inputs []input) (uintptr, error) {
+	if len(inputs) == 0 {
+		return 0, nil
+	}
+	r, _, callErr := sendInputProc.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
+	if r == uintptr(len(inputs)) {
+		return r, nil
+	}
+	if callErr == syscall.Errno(0) {
+		callErr = winapi.GetLastError()
+	}
+	if callErr == syscall.Errno(0) {
+		callErr = errors.New("injected key events were incomplete")
+	}
+	return r, fmt.Errorf("SendInput inserted %d of %d key events: %w", r, len(inputs), callErr)
+}
+
+type copyInputSendFunc func([]input) (uintptr, error)
+
+func triggerKeyReleases(binding Binding) ([]input, error) {
+	if binding.Key == 0 {
+		return nil, errors.New("save shortcut has no trigger key")
+	}
+	keys := []uint16{uint16(binding.Key)}
+	if binding.Modifiers&modControl != 0 {
+		keys = append(keys, 0xA2, 0xA3)
+	}
+	if binding.Modifiers&modShift != 0 {
+		keys = append(keys, 0xA0, 0xA1)
+	}
+	if binding.Modifiers&modAlt != 0 {
+		keys = append(keys, 0xA4, 0xA5)
+	}
+	if binding.Modifiers&modWin != 0 {
+		keys = append(keys, 0x5B, 0x5C)
+	}
+	inputs := make([]input, len(keys))
+	for i, key := range keys {
+		inputs[i].Type = inputKeyboard
+		flags := uint32(keyUp)
+		if requiresExtendedKey(key) {
+			flags |= 0x0001 // KEYEVENTF_EXTENDEDKEY for right-side and navigation keys.
+		}
+		inputs[i].setKey(key, flags)
+	}
+	return inputs, nil
+}
+
+func requiresExtendedKey(key uint16) bool {
+	switch key {
+	case 0x5B, 0x5C, 0xA3, 0xA5, // right Ctrl/Alt and Windows keys
+		0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, // navigation cluster
+		0x2D, 0x2E: // Insert and Delete
+		return true
+	default:
+		return false
+	}
+}
+
+func releaseTriggerInputs(send copyInputSendFunc, inputs []input) error {
+	inserted, sendErr := send(inputs)
+	if inserted == uintptr(len(inputs)) {
+		return nil
+	}
+	if inserted > uintptr(len(inputs)) {
+		inserted = uintptr(len(inputs))
+	}
+	// Reissue all key-up events as idempotent cleanup for any partial delivery.
+	cleaned, cleanupErr := send(inputs)
+	if cleaned == uintptr(len(inputs)) {
+		return nil
+	}
+	if cleaned > uintptr(len(inputs)) {
+		cleaned = uintptr(len(inputs))
+	}
+	if sendErr == nil {
+		sendErr = errors.New("save shortcut key release was incomplete")
+	}
+	if cleanupErr == nil {
+		cleanupErr = errors.New("save shortcut key release cleanup was incomplete")
+	}
+	return errors.Join(
+		fmt.Errorf("SendInput released %d of %d save shortcut keys: %w", inserted, len(inputs), sendErr),
+		fmt.Errorf("SendInput cleanup released %d of %d save shortcut keys: %w", cleaned, len(inputs), cleanupErr),
+	)
+}
+
 func sendCtrlC() error {
+	return sendCtrlCWith(sendNativeCopyInputs)
+}
+
+func sendCtrlCWith(send copyInputSendFunc) error {
 	inputs := [4]input{{Type: inputKeyboard}, {Type: inputKeyboard}, {Type: inputKeyboard}, {Type: inputKeyboard}}
 	inputs[0].setKey(virtualKeyCtrl, 0)
 	inputs[1].setKey(0x43, 0)
 	inputs[2].setKey(0x43, keyUp)
 	inputs[3].setKey(virtualKeyCtrl, keyUp)
-	r, _, callErr := sendInputProc.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
+	r, sendErr := send(inputs[:])
 	if r == uintptr(len(inputs)) {
 		return nil
 	}
-	release := [2]input{{Type: inputKeyboard}, {Type: inputKeyboard}}
-	release[0].setKey(0x43, keyUp)
-	release[1].setKey(virtualKeyCtrl, keyUp)
-	sendInputProc.Call(uintptr(len(release)), uintptr(unsafe.Pointer(&release[0])), unsafe.Sizeof(release[0]))
-	if callErr == syscall.Errno(0) {
-		callErr = winapi.GetLastError()
+	if r > uintptr(len(inputs)) {
+		r = uintptr(len(inputs))
 	}
-	if callErr == syscall.Errno(0) {
-		callErr = errors.New("injected copy input was incomplete")
+	var release [2]input
+	releaseCount := 0
+	if r == 2 {
+		release[releaseCount].Type = inputKeyboard
+		release[releaseCount].setKey(0x43, keyUp)
+		releaseCount++
 	}
-	return fmt.Errorf("SendInput inserted %d of %d copy events: %w", r, len(inputs), callErr)
+	if r >= 1 {
+		release[releaseCount].Type = inputKeyboard
+		release[releaseCount].setKey(virtualKeyCtrl, keyUp)
+		releaseCount++
+	}
+	var cleanupErr error
+	if releaseCount > 0 {
+		cleaned, err := send(release[:releaseCount])
+		if cleaned != uintptr(releaseCount) && err == nil {
+			err = errors.New("copy key release was incomplete")
+		}
+		cleanupErr = err
+	}
+	if sendErr == nil {
+		sendErr = errors.New("injected copy input was incomplete")
+	}
+	return errors.Join(fmt.Errorf("SendInput inserted %d of %d copy events: %w", r, len(inputs), sendErr), cleanupErr)
 }

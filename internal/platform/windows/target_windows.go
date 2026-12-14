@@ -221,9 +221,12 @@ func (o nativeForegroundOps) focus(hwnd uintptr) error { return o.paste.focus(hw
 // ForegroundAdapter owns opaque target tokens and maps them to native handles.
 // The target map is process-local and intentionally does not encode HWNDs.
 type ForegroundAdapter struct {
-	registry *targetRegistry
-	ops      foregroundOps
-	paste    pasteOps
+	registry     *targetRegistry
+	ops          foregroundOps
+	paste        pasteOps
+	bindingMu    sync.Mutex
+	saveBindings map[platform.TargetToken]Binding
+	bindingOrder []platform.TargetToken
 }
 
 func NewForegroundAdapter() *ForegroundAdapter {
@@ -236,7 +239,12 @@ func newForegroundAdapter(ops foregroundOps) *ForegroundAdapter {
 }
 
 func newForegroundAdapterWithOps(ops foregroundOps, paste pasteOps) *ForegroundAdapter {
-	return &ForegroundAdapter{registry: newTargetRegistry(ops.identify, ops.removeInstanceMarker), ops: ops, paste: paste}
+	return &ForegroundAdapter{
+		registry:     newTargetRegistry(ops.identify, ops.removeInstanceMarker),
+		ops:          ops,
+		paste:        paste,
+		saveBindings: make(map[platform.TargetToken]Binding),
+	}
 }
 
 func (f *ForegroundAdapter) Capture(ctx context.Context) (platform.TargetToken, error) {
@@ -271,7 +279,38 @@ func (f *ForegroundAdapter) tokenFor(hwnd uintptr) (platform.TargetToken, error)
 	return f.registry.add(hwnd)
 }
 
-func (f *ForegroundAdapter) close() { f.registry.close() }
+func (f *ForegroundAdapter) saveTokenFor(hwnd uintptr, binding Binding) (platform.TargetToken, error) {
+	token, err := f.registry.add(hwnd)
+	if err != nil {
+		return "", err
+	}
+	f.bindingMu.Lock()
+	f.saveBindings[token] = binding
+	f.bindingOrder = append(f.bindingOrder, token)
+	if len(f.bindingOrder) > maxRememberedTargets {
+		oldest := f.bindingOrder[0]
+		f.bindingOrder = f.bindingOrder[1:]
+		delete(f.saveBindings, oldest)
+	}
+	f.bindingMu.Unlock()
+	return token, nil
+}
+
+func (f *ForegroundAdapter) takeSaveBinding(token platform.TargetToken) (Binding, bool) {
+	f.bindingMu.Lock()
+	defer f.bindingMu.Unlock()
+	binding, ok := f.saveBindings[token]
+	delete(f.saveBindings, token)
+	return binding, ok
+}
+
+func (f *ForegroundAdapter) close() {
+	f.registry.close()
+	f.bindingMu.Lock()
+	f.saveBindings = make(map[platform.TargetToken]Binding)
+	f.bindingOrder = nil
+	f.bindingMu.Unlock()
+}
 
 func contextFailure(ctx context.Context, capability platform.Capability, operation string) error {
 	if ctx == nil {
