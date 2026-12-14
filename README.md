@@ -40,8 +40,8 @@ Run `pasteslot.exe -version` to display the embedded version, commit, and build 
 - `internal/platform/windows/` owns the current Windows integration prototypes.
 - `cmd/tray-prototype/` contains the standalone tray prototype.
 
-There is not yet a shared core or configuration package. The initial executable is built for Windows; compilation is not a platform support claim. See `docs/TASKS.md` for the implementation and acceptance sequence.
+The shared core and configuration packages are present, while the executable remains a Windows-only prototype. Compilation is not a platform support claim. See `docs/TASKS.md` for the implementation and acceptance sequence.
 
-The current executable is a proof-of-concept bootstrap with Windows global hotkey, copy, and paste integration. It uses in-memory sample slots and does not yet provide the production app core, tray lifecycle, or persistent configuration.
+The current executable remains a proof-of-concept bootstrap with sample UI and Windows hotkey/copy/paste prototypes. It acquires a Windows-session named mutex before startup so a second process does not compete for native resources. The shared app core, tray lifecycle, and persistent configuration are not yet wired into this executable, and this behavior does not establish Windows product support.
 
 Project requirements and implementation guidance are in [`docs/`](docs/).

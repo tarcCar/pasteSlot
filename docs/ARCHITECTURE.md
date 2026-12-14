@@ -142,6 +142,7 @@ Start with an explicitly scoped X11 adapter if product requirements allow. Inves
 
 - Single-instance ownership prevents duplicate hotkey registration and tray icons.
 - Startup errors and lost hotkey registrations are visible from settings/tray.
+- The Windows executable acquires a session-scoped named mutex before initializing configuration or shared OS resources; duplicate launches show a content-free notice and exit. The guard is released after application shutdown and on startup failure.
 - Cancellation never mutates slot data.
 - Paste operations are serialized; popup repeats cannot launch concurrent clipboard writes.
 - No background clipboard listener, telemetry, network request, or sensitive-content logging.
