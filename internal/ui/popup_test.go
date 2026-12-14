@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -140,6 +141,71 @@ func TestClickSelectsStableSlotID(t *testing.T) {
 	selectionHandlerFor(app.ModePaste, slots, "clicked", func(id string) { got = id })()
 	if got != "clicked" {
 		t.Fatalf("click selected %q, want stable ID %q", got, "clicked")
+	}
+}
+
+func TestPopupSelectionDispatchesStableIDToCoordinatorByMode(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Slots[1].Text = "paste text"
+	coordinator, err := app.NewCoordinator(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := coordinator.Dispatch(app.OpenPopup{Mode: app.ModePaste}); got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	var paste app.Transition
+	selectionHandlerFor(app.ModePaste, cfg.Slots, "slot-2", func(id string) {
+		paste = coordinator.Dispatch(app.SelectSlot{SlotID: id})
+	})()
+	if paste.Err != nil || paste.Effect == nil || paste.Effect.Kind != app.EffectPaste || paste.Effect.SlotID != "slot-2" || paste.Effect.Text != "paste text" {
+		t.Fatalf("paste selection transition: %+v", paste)
+	}
+
+	if got := coordinator.Dispatch(app.OperationCompleted{ID: paste.Effect.ID, Succeeded: true}); got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	if got := coordinator.Dispatch(app.OpenPopup{Mode: app.ModeSave}); got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	if got := coordinator.Dispatch(app.BeginCapture{}); got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	if got := coordinator.Dispatch(app.CaptureSucceeded{Text: "captured text"}); got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	var save app.Transition
+	selectionHandlerFor(app.ModeSave, cfg.Slots, "slot-3", func(id string) {
+		save = coordinator.Dispatch(app.SelectSlot{SlotID: id})
+	})()
+	if save.Err != nil || save.Effect == nil || save.Effect.Kind != app.EffectSave || save.Effect.SlotID != "slot-3" || save.Effect.Text != "captured text" {
+		t.Fatalf("save selection transition: %+v", save)
+	}
+}
+
+func TestPopupEscapeCancellationLeavesCoordinatorConfigUnchanged(t *testing.T) {
+	cfg := config.Defaults()
+	coordinator, err := app.NewCoordinator(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := coordinator.Dispatch(app.OpenPopup{Mode: app.ModeSave}); got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	if got := coordinator.Dispatch(app.BeginCapture{}); got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	if got := coordinator.Dispatch(app.CaptureSucceeded{Text: "transient text"}); got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	var cancelled app.Transition
+	cancelHandler(func() { cancelled = coordinator.Dispatch(app.Cancel{}) })()
+	if cancelled.Err != nil || cancelled.State.PopupOpen || cancelled.State.Phase != app.PhaseIdle || cancelled.State.CapturedText != "" {
+		t.Fatalf("Escape cancellation transition: %+v", cancelled)
+	}
+	if !reflect.DeepEqual(cancelled.State.Config, cfg) {
+		t.Fatal("Escape cancellation changed coordinator config")
 	}
 }
 

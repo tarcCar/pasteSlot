@@ -208,6 +208,46 @@ func TestRejectedActionsAndDefensiveSnapshots(t *testing.T) {
 	}
 }
 
+func TestCancelAllowsSwitchingPopupModeWithoutCarryingTransientState(t *testing.T) {
+	c, original := newTestCoordinator(t)
+
+	paste := c.Dispatch(OpenPopup{Mode: ModePaste})
+	if paste.Err != nil || !paste.State.PopupOpen || paste.State.Mode != ModePaste {
+		t.Fatalf("open paste: %+v", paste)
+	}
+	cancelled := c.Dispatch(Cancel{})
+	if cancelled.Err != nil || cancelled.State.PopupOpen || cancelled.State.Phase != PhaseIdle || cancelled.State.CapturedText != "" || !reflect.DeepEqual(cancelled.State.Config, original) {
+		t.Fatalf("cancel paste: %+v", cancelled)
+	}
+
+	if got := c.Dispatch(OpenPopup{Mode: ModeSave}); got.Err != nil || got.State.Mode != ModeSave || got.State.Phase != PhaseCaptureStarting || got.State.PopupOpen || got.State.CapturedText != "" {
+		t.Fatalf("switch to save after cancellation: %+v", got)
+	}
+	if got := c.Dispatch(Cancel{}); got.Err != nil || got.State.Phase != PhaseIdle || !reflect.DeepEqual(got.State.Config, original) {
+		t.Fatalf("cancel pending save capture: %+v", got)
+	}
+
+	if got := c.Dispatch(OpenPopup{Mode: ModePaste}); got.Err != nil || got.State.Mode != ModePaste || !got.State.PopupOpen || got.State.CapturedText != "" {
+		t.Fatalf("switch back to paste: %+v", got)
+	}
+}
+
+func TestDuplicateSelectionProducesNoSecondEffectOrMutation(t *testing.T) {
+	c, _ := newTestCoordinator(t)
+	if got := c.Dispatch(OpenPopup{Mode: ModePaste}); got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	first := c.Dispatch(SelectSlot{SlotID: "slot-2"})
+	if first.Err != nil || first.Effect == nil || first.Effect.Kind != EffectPaste || first.Effect.SlotID != "slot-2" {
+		t.Fatalf("first selection: %+v", first)
+	}
+	before := c.State()
+	duplicate := c.Dispatch(SelectSlot{SlotID: "slot-2"})
+	if duplicate.Err != ErrInvalidAction || duplicate.Effect != nil || !reflect.DeepEqual(duplicate.State, before) {
+		t.Fatalf("duplicate selection changed workflow: %+v", duplicate)
+	}
+}
+
 func TestStatusAndErrorsNeverContainSlotOrCaptureText(t *testing.T) {
 	c, _ := newTestCoordinator(t)
 	secret := "distinctive-sensitive-text"
