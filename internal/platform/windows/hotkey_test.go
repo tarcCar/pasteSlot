@@ -170,6 +170,57 @@ func TestRegistryCloseUnregistersEveryActiveBinding(t *testing.T) {
 	}
 }
 
+func TestRegistryRemoveUnregistersKnownActionAndIgnoresAbsentAction(t *testing.T) {
+	native := newFakeRegistrar()
+	registry := newRegistry(native)
+	if err := registry.rebind(Paste, Binding{Modifiers: modControl, Key: 'V'}); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.rebind(Save, Binding{Modifiers: modControl, Key: 'C'}); err != nil {
+		t.Fatal(err)
+	}
+	var pasteID int
+	for id, binding := range native.active {
+		if binding.Key == 'V' {
+			pasteID = id
+		}
+	}
+	if err := registry.remove(Paste); err != nil {
+		t.Fatalf("remove paste: %v", err)
+	}
+	if _, ok := registry.byAction[Paste]; ok || native.unregisterCalls[pasteID] != 1 {
+		t.Fatal("remove did not unregister and forget active paste binding")
+	}
+	if err := registry.remove(Paste); err != nil {
+		t.Fatalf("repeat remove paste: %v", err)
+	}
+	if native.unregisterCalls[pasteID] != 1 {
+		t.Fatalf("repeat removal retried native unregister: calls=%d", native.unregisterCalls[pasteID])
+	}
+	if err := registry.close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(native.active) != 0 {
+		t.Fatalf("native registrations remain after close: %v", native.active)
+	}
+}
+
+func TestAdapterRemoveRunsOnMessageThread(t *testing.T) {
+	adapter, _, native := newTestAdapter(t)
+	if err := adapter.Rebind(Paste, Binding{Modifiers: modControl, Key: 'V'}); err != nil {
+		t.Fatal(err)
+	}
+	if len(native.active) != 1 {
+		t.Fatalf("active native registrations = %d, want 1", len(native.active))
+	}
+	if err := adapter.Remove(Paste); err != nil {
+		t.Fatalf("Adapter.Remove() error = %v", err)
+	}
+	if len(native.active) != 0 {
+		t.Fatalf("Adapter.Remove() left native registrations: %v", native.active)
+	}
+}
+
 func TestAdapterCloseClosesEventsAndIsIdempotent(t *testing.T) {
 	adapter, queue, native := newTestAdapter(t)
 	binding := Binding{Modifiers: modControl, Key: 'V'}

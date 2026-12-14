@@ -263,6 +263,24 @@ func (r *registry) actionForID(id int) (Action, bool) {
 	return "", false
 }
 
+// remove unregisters the current action binding. Unknown actions are rejected;
+// known actions without a current binding are already removed.
+func (r *registry) remove(action Action) error {
+	if action != Paste && action != Save {
+		return fmt.Errorf("unknown shortcut action %q", action)
+	}
+	current, ok := r.byAction[action]
+	if !ok {
+		return nil
+	}
+	if err := r.native.UnregisterHotKey(current.id); err != nil {
+		return fmt.Errorf("unregister %s shortcut: %w", action, err)
+	}
+	delete(r.owned, current.id)
+	delete(r.byAction, action)
+	return nil
+}
+
 func (r *registry) close() error {
 	var failures []error
 	for id := range r.owned {

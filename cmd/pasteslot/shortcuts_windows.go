@@ -12,17 +12,30 @@ import (
 
 type shortcutRegistrar interface {
 	Rebind(platform.Action, platform.Binding) error
+	Remove(platform.Action) error
 }
 
 var errShortcutRollback = errors.New("one or more shortcut registrations could not be restored")
 
-type shortcutChange struct {
-	action platform.Action
-	old    platform.Binding
-	new    platform.Binding
+// shortcutRegistrations tracks the actual native registrations, independently
+// of the persisted config. A configured binding may be absent when Windows
+// rejects the key or reports an external conflict.
+type shortcutRegistrations struct {
+	byAction map[platform.Action]platform.Binding
 }
 
-func registerConfiguredShortcuts(registrar shortcutRegistrar, cfg config.Config) []string {
+func newShortcutRegistrations() *shortcutRegistrations {
+	return &shortcutRegistrations{byAction: make(map[platform.Action]platform.Binding)}
+}
+
+type shortcutChange struct {
+	action    platform.Action
+	old       platform.Binding
+	wasActive bool
+}
+
+func registerConfiguredShortcuts(registrar shortcutRegistrar, cfg config.Config) (*shortcutRegistrations, []string) {
+	active := newShortcutRegistrations()
 	var statuses []string
 	for _, item := range []struct {
 		action platform.Action
@@ -44,89 +57,98 @@ func registerConfiguredShortcuts(registrar shortcutRegistrar, cfg config.Config)
 			}
 			continue
 		}
+		active.byAction[item.action] = binding
 		statuses = append(statuses, item.name+" shortcut registered from configuration.")
 	}
-	return statuses
+	return active, statuses
 }
 
-// updateConfigAndShortcuts applies native registrations before persistence. If
-// either stage fails, successful native changes are restored in reverse order.
-func updateConfigAndShortcuts(current, candidate config.Config, registrar shortcutRegistrar, persist func(config.Config) error) error {
+// updateConfigAndShortcuts applies native registrations before persistence. The
+// active set is authoritative for rollback, because config shortcuts can be
+// valid in the portable schema but unavailable on this Windows build.
+func updateConfigAndShortcuts(candidate config.Config, active *shortcutRegistrations, registrar shortcutRegistrar, persist func(config.Config) error) error {
 	if err := candidate.Validate(); err != nil {
 		return fmt.Errorf("validate settings: %w", err)
 	}
-	if registrar == nil || persist == nil {
+	if active == nil || registrar == nil || persist == nil {
 		return errors.New("settings update dependencies are unavailable")
-	}
-	oldBindings, err := shortcutBindings(current)
-	if err != nil {
-		return fmt.Errorf("convert active shortcuts: %w", err)
 	}
 	newBindings, err := shortcutBindings(candidate)
 	if err != nil {
 		return fmt.Errorf("convert candidate shortcuts: %w", err)
 	}
-	changes := make([]shortcutChange, 0, 2)
-	pasteOld, saveOld := oldBindings[platform.Paste], oldBindings[platform.Save]
+	if active.byAction == nil {
+		active.byAction = make(map[platform.Action]platform.Binding)
+	}
+	changes := make([]shortcutChange, 0, 3)
+	pasteOld, pasteActive := active.byAction[platform.Paste]
+	saveOld, saveActive := active.byAction[platform.Save]
 	pasteNew, saveNew := newBindings[platform.Paste], newBindings[platform.Save]
-	if pasteOld != saveOld && pasteNew == saveOld && saveNew == pasteOld {
-		var temporary platform.Binding
-		var lastConflict error
-		for _, possible := range temporarySwapBindings(pasteOld, saveOld, pasteNew, saveNew) {
-			err := registrar.Rebind(platform.Paste, possible)
-			if errors.Is(err, platform.ErrShortcutConflict) {
-				lastConflict = err
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("reserve temporary shortcut for swap: %w", err)
-			}
-			temporary = possible
-			changes = append(changes, shortcutChange{action: platform.Paste, old: pasteOld, new: temporary})
-			break
-		}
-		if temporary == (platform.Binding{}) {
-			if lastConflict == nil {
-				lastConflict = platform.ErrShortcutConflict
-			}
-			return fmt.Errorf("find a temporary shortcut for binding swap: %w", lastConflict)
-		}
-		if err := rebindWithRollback(registrar, &changes, platform.Save, saveOld, pasteOld); err != nil {
-			return err
-		}
-		if err := rebindWithRollback(registrar, &changes, platform.Paste, temporary, saveOld); err != nil {
+
+	if pasteActive && saveActive && pasteOld != saveOld && pasteNew == saveOld && saveNew == pasteOld {
+		if err := swapRegisteredShortcuts(active, registrar, &changes, pasteOld, saveOld, pasteNew, saveNew); err != nil {
 			return err
 		}
 	} else {
 		order := []platform.Action{platform.Paste, platform.Save}
-		if pasteNew == saveOld && saveNew != saveOld {
+		if saveActive && pasteNew == saveOld && saveNew != saveOld {
 			order = []platform.Action{platform.Save, platform.Paste}
+		} else if pasteActive && saveNew == pasteOld && pasteNew != pasteOld {
+			order = []platform.Action{platform.Paste, platform.Save}
 		}
 		for _, action := range order {
-			oldBinding, newBinding := oldBindings[action], newBindings[action]
-			if err := rebindWithRollback(registrar, &changes, action, oldBinding, newBinding); err != nil {
+			if err := rebindWithRollback(registrar, active, &changes, action, newBindings[action]); err != nil {
 				return err
 			}
 		}
 	}
 	if err := persist(candidate); err != nil {
-		return errors.Join(fmt.Errorf("persist settings: %w", err), rollbackShortcuts(registrar, changes))
+		return errors.Join(fmt.Errorf("persist settings: %w", err), rollbackShortcuts(registrar, active, changes))
 	}
 	return nil
 }
 
-func rebindWithRollback(registrar shortcutRegistrar, changes *[]shortcutChange, action platform.Action, old, next platform.Binding) error {
+func swapRegisteredShortcuts(active *shortcutRegistrations, registrar shortcutRegistrar, changes *[]shortcutChange, pasteOld, saveOld, pasteNew, saveNew platform.Binding) error {
+	var temporary platform.Binding
+	var lastConflict error
+	for _, possible := range temporarySwapBindings(pasteOld, saveOld, pasteNew, saveNew) {
+		if err := rebindWithRollback(registrar, active, changes, platform.Paste, possible); err != nil {
+			if errors.Is(err, platform.ErrShortcutConflict) && !errors.Is(err, errShortcutRollback) {
+				lastConflict = err
+				continue
+			}
+			return err
+		}
+		temporary = possible
+		break
+	}
+	if temporary == (platform.Binding{}) {
+		if lastConflict == nil {
+			lastConflict = platform.ErrShortcutConflict
+		}
+		return fmt.Errorf("find a temporary shortcut for binding swap: %w", lastConflict)
+	}
+	if err := rebindWithRollback(registrar, active, changes, platform.Save, pasteOld); err != nil {
+		return err
+	}
+	return rebindWithRollback(registrar, active, changes, platform.Paste, saveOld)
+}
+
+func rebindWithRollback(registrar shortcutRegistrar, active *shortcutRegistrations, changes *[]shortcutChange, action platform.Action, next platform.Binding) error {
+	old, wasActive := active.byAction[action]
+	if wasActive && old == next {
+		return nil
+	}
 	if err := registrar.Rebind(action, next); err != nil {
 		primary := fmt.Errorf("register %s shortcut: %w", action, err)
-		rollbackErr := rollbackShortcuts(registrar, *changes)
+		rollbackErr := rollbackShortcuts(registrar, active, *changes)
 		if errors.Is(err, platform.ErrRebindRollback) {
 			rollbackErr = errors.Join(rollbackErr, errShortcutRollback)
 		}
 		return errors.Join(primary, rollbackErr)
 	}
-	if old != next {
-		*changes = append(*changes, shortcutChange{action: action, old: old, new: next})
-	}
+	*changes = append(*changes, shortcutChange{action: action, old: old, wasActive: wasActive})
+	active.byAction[action] = next
 	return nil
 }
 
@@ -167,12 +189,24 @@ func shortcutBindings(cfg config.Config) (map[platform.Action]platform.Binding, 
 	return bindings, nil
 }
 
-func rollbackShortcuts(registrar shortcutRegistrar, changes []shortcutChange) error {
+func rollbackShortcuts(registrar shortcutRegistrar, active *shortcutRegistrations, changes []shortcutChange) error {
 	var failures []error
 	for i := len(changes) - 1; i >= 0; i-- {
 		change := changes[i]
-		if err := registrar.Rebind(change.action, change.old); err != nil {
+		var err error
+		if change.wasActive {
+			err = registrar.Rebind(change.action, change.old)
+		} else {
+			err = registrar.Remove(change.action)
+		}
+		if err != nil {
 			failures = append(failures, fmt.Errorf("%w: restore %s shortcut after update failure: %v", errShortcutRollback, change.action, err))
+			continue
+		}
+		if change.wasActive {
+			active.byAction[change.action] = change.old
+		} else {
+			delete(active.byAction, change.action)
 		}
 	}
 	return errors.Join(failures...)

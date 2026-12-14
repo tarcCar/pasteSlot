@@ -113,7 +113,8 @@ func runOwned() error {
 		loadStatus = fmt.Sprintf("First-run defaults ready (%d slots); saving is not implemented yet.", len(initialConfig.Slots))
 	}
 	startup = append(startup, loadStatus)
-	startup = append(startup, registerConfiguredShortcuts(hotkeys, initialConfig)...)
+	activeShortcuts, shortcutStatuses := registerConfiguredShortcuts(hotkeys, initialConfig)
+	startup = append(startup, shortcutStatuses...)
 
 	return ui.Run("com.pasteslot.app", func(app ui.App) ui.RootView {
 		lastAction := ui.MakeState("Choose a mode to open the shared slot list.")
@@ -131,10 +132,9 @@ func runOwned() error {
 			} else {
 				settingsFields := pasteui.NewSettingsFields(initialConfig)
 				settingsView, settingsErr = pasteui.SettingsAsync(settingsSession, settingsFields, nil, func(candidate config.Config, complete func(bool, string)) {
-					current := settingsSession.Active()
 					runAsyncWithUI(app.Post,
 						func() (string, error) {
-							err := updateConfigAndShortcuts(current, candidate, hotkeys, func(cfg config.Config) error {
+							err := updateConfigAndShortcuts(candidate, activeShortcuts, hotkeys, func(cfg config.Config) error {
 								return persistence.SaveConfig(configPath, cfg)
 							})
 							if err == nil {

@@ -56,6 +56,7 @@ type Adapter struct {
 type request struct {
 	action  Action
 	binding Binding
+	remove  bool
 	close   bool
 	result  chan error
 }
@@ -107,6 +108,12 @@ func (a *Adapter) Events() <-chan Event { return a.events }
 // Windows reports a conflict, the previously active binding remains registered.
 func (a *Adapter) Rebind(action Action, binding Binding) error {
 	return a.post(request{action: action, binding: binding})
+}
+
+// Remove unregisters the action's current shortcut on its owning message thread.
+// Removing an action that has no active registration is safe and has no effect.
+func (a *Adapter) Remove(action Action) error {
+	return a.post(request{action: action, remove: true})
 }
 
 // Close unregisters active shortcuts on their owning Windows thread. Calls are
@@ -248,7 +255,11 @@ func (a *Adapter) handleRequest(registry *registry, id uint64) bool {
 		command.result <- err
 		return true
 	}
-	err = registry.rebind(command.action, command.binding)
+	if command.remove {
+		err = registry.remove(command.action)
+	} else {
+		err = registry.rebind(command.action, command.binding)
+	}
 	command.result <- err
 	return false
 }
