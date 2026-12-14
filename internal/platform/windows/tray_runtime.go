@@ -5,13 +5,15 @@ package windows
 import (
 	"errors"
 	"sync"
+
+	contract "pasteslot/internal/platform"
 )
 
 // trayOperations is the boundary between the lifecycle coordinator and the
 // platform calls that acquire, run, and release tray resources.
 type trayOperations interface {
 	createWindow() error
-	createMenu(dispatch func(TrayAction)) error
+	createMenu(dispatch func(contract.TrayAction)) error
 	addIcon() error
 	run() error
 	requestClose() error
@@ -27,7 +29,7 @@ type trayResources struct {
 	icon   bool
 }
 
-func initializeTray(ops trayOperations, dispatch func(TrayAction)) (*trayResources, error) {
+func initializeTray(ops trayOperations, dispatch func(contract.TrayAction)) (*trayResources, error) {
 	r := &trayResources{ops: ops}
 	steps := []struct {
 		name string
@@ -73,7 +75,7 @@ func (r *trayResources) close() error {
 	return errors.Join(failures...)
 }
 
-func runTrayLifecycle(ops trayOperations, ready func(error), dispatch func(TrayAction)) error {
+func runTrayLifecycle(ops trayOperations, ready func(error), dispatch func(contract.TrayAction)) error {
 	resources, err := initializeTray(ops, dispatch)
 	if err != nil {
 		ready(err)

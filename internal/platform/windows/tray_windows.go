@@ -9,6 +9,8 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	contract "pasteslot/internal/platform"
 )
 
 const (
@@ -33,8 +35,9 @@ const (
 	mfSeparator    = 0x800
 	idiApplication = 32512
 	trayIconID     = 1
-	menuSample     = 1001
-	menuQuit       = 1002
+	menuSettings   = 1001
+	menuPaste      = 1002
+	menuQuit       = 1003
 )
 
 type trayPoint struct{ x, y int32 }
@@ -98,18 +101,10 @@ var (
 	trayCallback        = syscall.NewCallback(trayWindowProc)
 )
 
-// TrayAction identifies an action selected from the prototype's native context menu.
-type TrayAction int
-
-const (
-	TraySampleAction TrayAction = iota + 1
-	TrayQuitAction
-)
-
 // Tray owns one notification-area icon and its native message thread.
 type Tray struct {
 	ops      trayOperations
-	events   chan TrayAction
+	events   chan contract.TrayEvent
 	done     chan struct{}
 	ready    chan error
 	closer   *trayCloseController
@@ -122,7 +117,7 @@ func StartTray() (*Tray, error) {
 }
 
 func startTray(ops trayOperations) (*Tray, error) {
-	t := &Tray{events: make(chan TrayAction, 4), done: make(chan struct{}), ready: make(chan error, 1)}
+	t := &Tray{events: make(chan contract.TrayEvent, 4), done: make(chan struct{}), ready: make(chan error, 1)}
 	t.ops = ops
 	t.closer = &trayCloseController{done: t.done, request: t.ops.requestClose, result: func() error { return t.closeErr }}
 	go t.messageThread()
@@ -133,8 +128,9 @@ func startTray(ops trayOperations) (*Tray, error) {
 	return t, nil
 }
 
-// Events returns sample action and quit selections.
-func (t *Tray) Events() <-chan TrayAction { return t.events }
+// Events returns tray selections. Save and startup actions are omitted until
+// their platform behavior is implemented and validated.
+func (t *Tray) Events() <-chan contract.TrayEvent { return t.events }
 
 // Close removes the icon and releases native resources. It is safe to repeat.
 func (t *Tray) Close() error {
@@ -145,9 +141,9 @@ func (t *Tray) messageThread() {
 	defer runtime.UnlockOSThread()
 	defer close(t.done)
 	defer close(t.events)
-	t.closeErr = runTrayLifecycle(t.ops, func(err error) { t.ready <- err }, func(action TrayAction) {
+	t.closeErr = runTrayLifecycle(t.ops, func(err error) { t.ready <- err }, func(action contract.TrayAction) {
 		select {
-		case t.events <- action:
+		case t.events <- contract.TrayEvent{Action: action}:
 		default:
 		}
 	})
@@ -180,7 +176,7 @@ func (o *win32TrayOperations) createWindow() error {
 	return nil
 }
 
-func (o *win32TrayOperations) createMenu(dispatch func(TrayAction)) error {
+func (o *win32TrayOperations) createMenu(dispatch func(contract.TrayAction)) error {
 	menu, _, e := createPopupMenu.Call()
 	if menu == 0 {
 		return nativeError("CreatePopupMenu", e)
@@ -200,7 +196,7 @@ func (o *win32TrayOperations) addIcon() error {
 		return nativeError("LoadIconW", e)
 	}
 	o.data = notifyIconData{size: uint32(unsafe.Sizeof(notifyIconData{})), hwnd: o.hwnd, id: trayIconID, flags: nifMessage | nifIcon | nifTip, callbackMessage: wmAppTray, icon: icon}
-	copy(o.data.tip[:], syscall.StringToUTF16("PasteSlot tray prototype"))
+	copy(o.data.tip[:], syscall.StringToUTF16("PasteSlot"))
 	r, _, e := shellNotifyIcon.Call(nimAdd, uintptr(unsafe.Pointer(&o.data)))
 	if r == 0 {
 		return nativeError("Shell_NotifyIconW(NIM_ADD)", e)
@@ -264,7 +260,7 @@ func (o *win32TrayOperations) destroyWindow() error {
 
 type trayWindow struct {
 	menu     uintptr
-	dispatch func(TrayAction)
+	dispatch func(contract.TrayAction)
 }
 
 func appendTrayMenu(menu uintptr) error {
@@ -272,7 +268,7 @@ func appendTrayMenu(menu uintptr) error {
 		f    uint32
 		id   uintptr
 		text string
-	}{{mfString, menuSample, "Open sample"}, {mfSeparator, 0, ""}, {mfString, menuQuit, "Quit"}} {
+	}{{mfString, menuSettings, "Settings"}, {mfString, menuPaste, "Open paste popup"}, {mfSeparator, 0, ""}, {mfString, menuQuit, "Quit"}} {
 		var p *uint16
 		if item.text != "" {
 			p, _ = syscall.UTF16PtrFromString(item.text)
@@ -318,19 +314,21 @@ func isTrayMenuEvent(event uint32) bool {
 	return event == wmRButtonUp || event == wmContextMenu || event == wmLButtonUp || event == wmLButtonDbl || event == wmSelect || event == wmKeySelect
 }
 
-func trayActionForCommand(command uintptr) TrayAction {
+func trayActionForCommand(command uintptr) contract.TrayAction {
 	switch command {
-	case menuSample:
-		return TraySampleAction
+	case menuSettings:
+		return contract.TrayOpenSettings
+	case menuPaste:
+		return contract.TrayOpenPaste
 	case menuQuit:
-		return TrayQuitAction
+		return contract.TrayQuit
 	default:
-		return 0
+		return ""
 	}
 }
 
-func dispatchTrayCommand(command uintptr, dispatch func(TrayAction)) {
-	if action := trayActionForCommand(command); action != 0 && dispatch != nil {
+func dispatchTrayCommand(command uintptr, dispatch func(contract.TrayAction)) {
+	if action := trayActionForCommand(command); action != "" && dispatch != nil {
 		dispatch(action)
 	}
 }
