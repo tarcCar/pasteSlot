@@ -161,6 +161,38 @@ func TestStartupStatusReadFailureIsNeverReportedAsOff(t *testing.T) {
 	}
 }
 
+func TestSettingsUpdateFailureMessagePrioritizesStartupRollbackWithShortcutConflict(t *testing.T) {
+	err := errors.Join(platform.ErrShortcutConflict, errStartupRollback)
+	message := settingsUpdateFailureMessage(err, true)
+	if !strings.Contains(message, "Shortcut conflict") || !strings.Contains(message, "Start on login state could not be restored") || !strings.Contains(message, "Reopen Settings") {
+		t.Fatalf("combined failure message = %q; want conflict and startup rollback guidance", message)
+	}
+	if strings.Contains(message, "Previous settings remain active") {
+		t.Fatalf("combined failure message falsely claims prior settings remain active: %q", message)
+	}
+}
+
+func TestSettingsUpdateFailureMessagePreservesShortcutRollbackWhenStartupChanged(t *testing.T) {
+	err := errors.Join(errors.New("config write failed"), errShortcutRollback)
+	message := settingsUpdateFailureMessage(err, true)
+	if !strings.Contains(message, "one or more previous shortcuts could not be restored") || !strings.Contains(message, "Restart PasteSlot") {
+		t.Fatalf("shortcut rollback message = %q; want explicit partial-failure recovery guidance", message)
+	}
+	if strings.Contains(message, "Start on login could not be changed") {
+		t.Fatalf("shortcut rollback message was hidden by startup status: %q", message)
+	}
+}
+
+func TestSettingsUpdateFailureMessageReportsBothRollbackFailures(t *testing.T) {
+	err := errors.Join(platform.ErrShortcutConflict, errShortcutRollback, errStartupRollback)
+	message := settingsUpdateFailureMessage(err, true)
+	if !strings.Contains(message, "Shortcut conflict") || !strings.Contains(message, "previous shortcut registrations") || !strings.Contains(message, "Start on login could not be restored") || !strings.Contains(message, "Restart PasteSlot") {
+		t.Fatalf("combined rollback message = %q; want both partial failures and recovery guidance", message)
+	}
+	if strings.Contains(message, "Previous settings remain active") {
+		t.Fatalf("combined rollback message falsely claims prior settings remain active: %q", message)
+	}
+}
 func TestStartupCommandLengthFailureExplainsRecovery(t *testing.T) {
 	message := startupCommandTooLongMessage()
 	if !strings.Contains(message, "260 characters") || !strings.Contains(message, "shorter path") || !strings.Contains(message, "can still be removed") {

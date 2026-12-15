@@ -121,6 +121,10 @@ func runOwned() error {
 				popupMode := appcore.ModePaste
 				refreshWorkflow := func() { workflowRevision.Update(func(value uint64) uint64 { return value + 1 }) }
 				var settingsView ui.View = ui.Label("Open Settings to edit slots and shortcuts.")
+				setSettingsView := func(view ui.View) {
+					settingsView = view
+					refreshWorkflow()
+				}
 				showSettings := func() {
 					if startupTogglePending.Get() {
 						lastAction.Set("Wait for the Start on login update before opening Settings.")
@@ -133,11 +137,11 @@ func runOwned() error {
 					settingsCheckGeneration++
 					generation := settingsCheckGeneration
 					if loadErr != nil {
-						settingsView = ui.Label("Settings are unavailable until the configuration file is repaired. The original file was left untouched.")
+						setSettingsView(ui.Label("Settings are unavailable until the configuration file is repaired. The original file was left untouched."))
 						lastAction.Set("Settings opened.")
 						return
 					}
-					settingsView = ui.Label("Checking Windows startup state…")
+					setSettingsView(ui.Label("Checking Windows startup state…"))
 					runAsyncWithUI(app.Post,
 						func() (contract.StartupState, error) {
 							return startupManager.State(context.Background())
@@ -149,7 +153,7 @@ func runOwned() error {
 							cfg := coordinator.State().Config
 							session, settingsErr := pasteui.NewSettingsSession(cfg, nil)
 							if settingsErr != nil {
-								settingsView = ui.Label("Settings are unavailable because configuration could not be initialized.")
+								setSettingsView(ui.Label("Settings are unavailable because configuration could not be initialized."))
 								lastAction.Set("Settings opened.")
 								return
 							}
@@ -180,28 +184,7 @@ func runOwned() error {
 											}
 											return message, nil
 										}
-										if errors.Is(err, platform.ErrShortcutConflict) {
-											if errors.Is(err, errShortcutRollback) {
-												return "Shortcut conflict; one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the conflict.", err
-											}
-											return "Shortcut conflict. Previous settings remain active; choose another chord and retry.", err
-										}
-										if errors.Is(err, errStartupRollback) || errors.Is(err, platform.ErrStartupRollback) {
-											return "Settings could not be saved and the Start on login state could not be restored. Reopen Settings to check the actual state.", err
-										}
-										if errors.Is(err, platform.ErrStartupCommandTooLong) {
-											return startupCommandTooLongMessage(), err
-										}
-										if startupChanged && errors.Is(err, contract.ErrStartupFailed) {
-											return "Windows could not verify the Start on login change. The actual state is unknown; reopen Settings to check it.", err
-										}
-										if startupChanged {
-											return "Start on login could not be changed. Your settings draft remains available to retry.", err
-										}
-										if errors.Is(err, errShortcutRollback) {
-											return "Settings update failed and one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the issue.", err
-										}
-										return "Settings could not be applied. Previous settings remain active; check the shortcut and storage settings, then retry.", err
+										return settingsUpdateFailureMessage(err, startupChanged), err
 									},
 									func(message string, err error) {
 										if err == nil {
@@ -211,13 +194,14 @@ func runOwned() error {
 										}
 										complete(err == nil, message)
 										lastAction.Set(message)
+										refreshWorkflow()
 									},
 								)
 							})
 							if settingsErr != nil {
-								settingsView = ui.Label("Settings view could not be created.")
+								setSettingsView(ui.Label("Settings view could not be created."))
 							} else {
-								settingsView = view
+								setSettingsView(view)
 							}
 							lastAction.Set("Settings opened.")
 						})
@@ -827,6 +811,43 @@ func startupStateReadFailureMessage() string {
 	return "Start on login state is unknown because Windows could not be read. Open Settings to retry; PasteSlot will not assume a state."
 }
 
+func settingsUpdateFailureMessage(err error, startupChanged bool) string {
+	startupRollbackFailed := errors.Is(err, errStartupRollback) || errors.Is(err, platform.ErrStartupRollback)
+	shortcutRollbackFailed := errors.Is(err, errShortcutRollback)
+	shortcutConflict := errors.Is(err, platform.ErrShortcutConflict)
+
+	if startupRollbackFailed {
+		if shortcutRollbackFailed {
+			if shortcutConflict {
+				return "Shortcut conflict; previous shortcut registrations and Start on login could not be restored. Restart PasteSlot and reopen Settings to check the actual startup state."
+			}
+			return "Settings could not be saved; previous shortcut registrations and Start on login could not be restored. Restart PasteSlot and reopen Settings to check the actual startup state."
+		}
+		if shortcutConflict {
+			return "Shortcut conflict; the Start on login state could not be restored. Reopen Settings to check the actual state, then choose another chord."
+		}
+		return "Settings could not be saved and the Start on login state could not be restored. Reopen Settings to check the actual state."
+	}
+	if shortcutRollbackFailed {
+		if shortcutConflict {
+			return "Shortcut conflict; one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the conflict."
+		}
+		return "Settings update failed and one or more previous shortcuts could not be restored. Restart PasteSlot after resolving the issue."
+	}
+	if shortcutConflict {
+		return "Shortcut conflict. Previous settings remain active; choose another chord and retry."
+	}
+	if errors.Is(err, platform.ErrStartupCommandTooLong) {
+		return startupCommandTooLongMessage()
+	}
+	if startupChanged && errors.Is(err, contract.ErrStartupFailed) {
+		return "Windows could not verify the Start on login change. The actual state is unknown; reopen Settings to check it."
+	}
+	if startupChanged {
+		return "Start on login could not be changed. Your settings draft remains available to retry."
+	}
+	return "Settings could not be applied. Previous settings remain active; check the shortcut and storage settings, then retry."
+}
 func startupCommandTooLongMessage() string {
 	return "Windows cannot register this executable at the current path because the Run command exceeds 260 characters. Move PasteSlot to a shorter path and try again; an existing startup entry can still be removed."
 }
