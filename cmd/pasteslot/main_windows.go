@@ -125,6 +125,11 @@ func runOwned() error {
 					settingsView = view
 					refreshWorkflow()
 				}
+				showMainWindow := func() {
+					if window := app.FindWindow(mainWindowID); window != nil {
+						_ = window.Show()
+					}
+				}
 				showSettings := func() {
 					if startupTogglePending.Get() {
 						lastAction.Set("Wait for the Start on login update before opening Settings.")
@@ -210,20 +215,9 @@ func runOwned() error {
 					lastAction.Set(strings.Join(startupMessages, " | "))
 				}
 				openPaste := func(target contract.TargetToken) {
-					if startupTogglePending.Get() {
-						lastAction.Set("Wait for the Start on login update before opening the paste popup.")
-						return
-					}
-					if settingsVisible.Get() {
-						lastAction.Set("Close Settings before opening the paste popup.")
-						return
-					}
-					if err := beginPasteWorkflow(coordinator, target); err != nil {
-						if errors.Is(err, errPasteTargetMissing) {
-							lastAction.Set("Paste shortcut received no usable foreground target.")
-						} else {
-							lastAction.Set("A paste operation is already active.")
-						}
+					if handlePasteOpenRefusal(startupTogglePending.Get(), settingsVisible.Get(), func() error {
+						return beginPasteWorkflow(coordinator, target)
+					}, lastAction.Set, showMainWindow) {
 						return
 					}
 					pasteTarget = target
@@ -603,41 +597,41 @@ func runOwned() error {
 							)
 						},
 						toggleStartup: func() {
-							if startupTogglePending.Get() {
-								lastAction.Set("A Start on login update is already in progress.")
-								return
-							}
-							if settingsVisible.Get() || popupVisible.Get() || clipboardConsentVisible.Get() || overwriteVisible.Get() {
-								lastAction.Set("Finish or cancel the active workflow before changing Start on login.")
-								return
-							}
-							current := coordinator.State().Config
-							startupTogglePending.Set(true)
-							runAsyncWithUI(app.Post,
-								func() (startupToggleResult, error) {
-									return toggleStartupAndPersistIfConfigLoaded(context.Background(), loadErr == nil, current, activeShortcuts, hotkeys, startupManager, func(cfg config.Config) error {
-										return persistence.SaveConfig(configPath, cfg)
-									})
-								},
-								func(result startupToggleResult, err error) {
-									startupTogglePending.Set(false)
-									if err != nil {
-										if result.committed {
+							runStartupToggleIfAllowed(
+								startupTogglePending.Get(),
+								settingsVisible.Get() || popupVisible.Get() || clipboardConsentVisible.Get() || overwriteVisible.Get(),
+								lastAction.Set,
+								showMainWindow,
+								func() {
+									current := coordinator.State().Config
+									startupTogglePending.Set(true)
+									runAsyncWithUI(app.Post,
+										func() (startupToggleResult, error) {
+											return toggleStartupAndPersistIfConfigLoaded(context.Background(), loadErr == nil, current, activeShortcuts, hotkeys, startupManager, func(cfg config.Config) error {
+												return persistence.SaveConfig(configPath, cfg)
+											})
+										},
+										func(result startupToggleResult, err error) {
+											startupTogglePending.Set(false)
+											if err != nil {
+												if result.committed {
+													if updated, updateErr := appcore.NewCoordinator(result.config); updateErr == nil {
+														coordinator = updated
+													}
+												}
+												surfaceTrayFailure(startupToggleFailureMessage(err, result), lastAction.Set, func() {
+													if window := app.FindWindow(mainWindowID); window != nil {
+														_ = window.Show()
+													}
+												})
+												return
+											}
 											if updated, updateErr := appcore.NewCoordinator(result.config); updateErr == nil {
 												coordinator = updated
 											}
-										}
-										surfaceTrayFailure(startupToggleFailureMessage(err, result), lastAction.Set, func() {
-											if window := app.FindWindow(mainWindowID); window != nil {
-												_ = window.Show()
-											}
-										})
-										return
-									}
-									if updated, updateErr := appcore.NewCoordinator(result.config); updateErr == nil {
-										coordinator = updated
-									}
-									lastAction.Set(startupStateMessage(result.state, nil))
+											lastAction.Set(startupStateMessage(result.state, nil))
+										},
+									)
 								},
 							)
 						},
@@ -839,6 +833,64 @@ func surfaceTrayFailure(message string, setStatus func(string), showWindow func(
 	if showWindow != nil {
 		showWindow()
 	}
+}
+
+// handlePasteOpenRefusal applies the shared paste-popup preconditions. It
+// returns true after presenting a fixed refusal status and never starts a
+// workflow on a refused request.
+func handlePasteOpenRefusal(
+	startupTogglePending bool,
+	settingsVisible bool,
+	begin func() error,
+	setStatus func(string),
+	showWindow func(),
+) bool {
+	var message string
+	switch {
+	case startupTogglePending:
+		message = "Wait for the Start on login update before opening the paste popup."
+	case settingsVisible:
+		message = "Close Settings before opening the paste popup."
+	default:
+		err := appcore.ErrInvalidAction
+		if begin != nil {
+			err = begin()
+		}
+		if err == nil {
+			return false
+		}
+		if errors.Is(err, errPasteTargetMissing) {
+			message = "Paste shortcut received no usable foreground target."
+		} else {
+			message = "A paste operation is already active."
+		}
+	}
+	surfaceTrayFailure(message, setStatus, showWindow)
+	return true
+}
+
+// runStartupToggleIfAllowed surfaces existing guard messages before returning
+// from refused tray actions. The start callback owns all OS and persistence
+// work and is invoked only when both preconditions pass.
+func runStartupToggleIfAllowed(
+	togglePending bool,
+	workflowActive bool,
+	setStatus func(string),
+	showWindow func(),
+	start func(),
+) bool {
+	if togglePending {
+		surfaceTrayFailure("A Start on login update is already in progress.", setStatus, showWindow)
+		return false
+	}
+	if workflowActive {
+		surfaceTrayFailure("Finish or cancel the active workflow before changing Start on login.", setStatus, showWindow)
+		return false
+	}
+	if start != nil {
+		start()
+	}
+	return true
 }
 
 func settingsUpdateFailureMessage(err error, startupChanged bool) string {

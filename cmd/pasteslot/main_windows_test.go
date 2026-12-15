@@ -217,6 +217,174 @@ func TestSurfaceTrayFailureHandlesMissingWindowCallback(t *testing.T) {
 	}
 }
 
+func TestOpenPasteRefusalsShowFixedStatusBeforeWindowWithoutStartingWorkflow(t *testing.T) {
+	tests := []struct {
+		name               string
+		startupPending     bool
+		settingsVisible    bool
+		missingTarget      bool
+		alreadyActive      bool
+		wantMessage        string
+		wantBeginCallCount int
+	}{
+		{
+			name:           "startup toggle pending",
+			startupPending: true,
+			wantMessage:    "Wait for the Start on login update before opening the paste popup.",
+		},
+		{
+			name:            "settings visible",
+			settingsVisible: true,
+			wantMessage:     "Close Settings before opening the paste popup.",
+		},
+		{
+			name:               "missing target",
+			missingTarget:      true,
+			wantMessage:        "Paste shortcut received no usable foreground target.",
+			wantBeginCallCount: 1,
+		},
+		{
+			name:               "already active",
+			alreadyActive:      true,
+			wantMessage:        "A paste operation is already active.",
+			wantBeginCallCount: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var status string
+			var order []string
+			beginCalls := 0
+			operationStarted := false
+			showCalls := 0
+			cfg := config.Defaults()
+			cfg.Slots[0].Text = "paste target"
+			coordinator, err := appcore.NewCoordinator(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.alreadyActive {
+				if transition := coordinator.Dispatch(appcore.OpenPopup{Mode: appcore.ModePaste}); transition.Err != nil {
+					t.Fatalf("open active coordinator popup: %v", transition.Err)
+				}
+				if transition := coordinator.Dispatch(appcore.SelectSlot{SlotID: "slot-1"}); transition.Err != nil {
+					t.Fatalf("start active coordinator operation: %v", transition.Err)
+				}
+			}
+			before := coordinator.State()
+			target := contract.TargetToken("target-token")
+			if tt.missingTarget {
+				target = ""
+			}
+			handled := handlePasteOpenRefusal(
+				tt.startupPending,
+				tt.settingsVisible,
+				func() error {
+					beginCalls++
+					err := beginPasteWorkflow(coordinator, target)
+					operationStarted = err == nil
+					return err
+				},
+				func(got string) {
+					status = got
+					order = append(order, "status")
+				},
+				func() {
+					if status != tt.wantMessage {
+						t.Errorf("window shown before refusal status was set: status = %q", status)
+					}
+					showCalls++
+					order = append(order, "show")
+				},
+			)
+			if !handled || status != tt.wantMessage || beginCalls != tt.wantBeginCallCount || operationStarted || showCalls != 1 || !reflect.DeepEqual(order, []string{"status", "show"}) {
+				t.Fatalf("handled = %v, status = %q, begin calls = %d, operation started = %v, show calls = %d, order = %v; want fixed refusal, no start, status first, then one show", handled, status, beginCalls, operationStarted, showCalls, order)
+			}
+			if after := coordinator.State(); !reflect.DeepEqual(after, before) {
+				t.Fatalf("refused request changed coordinator state: before = %+v, after = %+v", before, after)
+			}
+		})
+	}
+}
+
+func TestStartupToggleRefusalsShowFixedStatusBeforeWindowWithoutStartingOperation(t *testing.T) {
+	tests := []struct {
+		name           string
+		togglePending  bool
+		workflowActive bool
+		wantMessage    string
+	}{
+		{
+			name:          "toggle pending",
+			togglePending: true,
+			wantMessage:   "A Start on login update is already in progress.",
+		},
+		{
+			name:           "workflow active",
+			workflowActive: true,
+			wantMessage:    "Finish or cancel the active workflow before changing Start on login.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var status string
+			var order []string
+			startCalls := 0
+			startupCalls := 0
+			persistenceCalls := 0
+			showCalls := 0
+			allowed := runStartupToggleIfAllowed(
+				tt.togglePending,
+				tt.workflowActive,
+				func(got string) {
+					status = got
+					order = append(order, "status")
+				},
+				func() {
+					if status != tt.wantMessage {
+						t.Errorf("window shown before refusal status was set: status = %q", status)
+					}
+					showCalls++
+					order = append(order, "show")
+				},
+				func() {
+					startCalls++
+					startupCalls++
+					persistenceCalls++
+				},
+			)
+			if allowed || status != tt.wantMessage || startCalls != 0 || startupCalls != 0 || persistenceCalls != 0 || showCalls != 1 || !reflect.DeepEqual(order, []string{"status", "show"}) {
+				t.Fatalf("allowed = %v, status = %q, starts = %d, startup calls = %d, persistence calls = %d, show calls = %d, order = %v; want refusal without mutation, status first, then one show", allowed, status, startCalls, startupCalls, persistenceCalls, showCalls, order)
+			}
+		})
+	}
+}
+
+func TestOpenPasteAllowedRequestContinuesWithoutShowingRefusal(t *testing.T) {
+	var status string
+	beginCalls := 0
+	showCalls := 0
+	operationStarted := false
+	handled := handlePasteOpenRefusal(false, false, func() error {
+		beginCalls++
+		operationStarted = true
+		return nil
+	}, func(got string) { status = got }, func() { showCalls++ })
+	if handled || !operationStarted || beginCalls != 1 || status != "" || showCalls != 0 {
+		t.Fatalf("handled = %v, operation started = %v, begin calls = %d, status = %q, show calls = %d; want allowed request to continue without refusal", handled, operationStarted, beginCalls, status, showCalls)
+	}
+}
+
+func TestStartupToggleAllowedRequestStartsOnceWithoutShowingRefusal(t *testing.T) {
+	var status string
+	startCalls := 0
+	showCalls := 0
+	allowed := runStartupToggleIfAllowed(false, false, func(got string) { status = got }, func() { showCalls++ }, func() { startCalls++ })
+	if !allowed || startCalls != 1 || status != "" || showCalls != 0 {
+		t.Fatalf("allowed = %v, starts = %d, status = %q, show calls = %d; want operation to proceed without refusal", allowed, startCalls, status, showCalls)
+	}
+}
+
 func TestTrayOpenPasteCaptureFailureShowsContentFreeStatusBeforeWindow(t *testing.T) {
 	slotTextMarker := "slot-text-marker-3.9"
 	clipboardTextMarker := "clipboard-text-marker-3.9"
