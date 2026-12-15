@@ -19,6 +19,7 @@ type shortcutRegistrar interface {
 
 var errShortcutRollback = errors.New("one or more shortcut registrations could not be restored")
 var errStartupRollback = errors.New("startup registration could not be restored")
+var errStartupConfigUnavailable = errors.New("configuration is unavailable for startup settings")
 
 // shortcutRegistrations tracks the actual native registrations, independently
 // of the persisted config. A configured binding may be absent when Windows
@@ -171,6 +172,25 @@ type startupToggleResult struct {
 	state     contract.StartupState
 	known     bool
 	committed bool
+}
+
+// toggleStartupAndPersistIfConfigLoaded refuses to change the OS startup
+// registration when the active config came from the invalid-file fallback.
+// Saving the fallback defaults would otherwise replace the user's recovery
+// file with an unrelated configuration.
+func toggleStartupAndPersistIfConfigLoaded(
+	ctx context.Context,
+	configLoaded bool,
+	current config.Config,
+	active *shortcutRegistrations,
+	registrar shortcutRegistrar,
+	startup contract.Startup,
+	persist func(config.Config) error,
+) (startupToggleResult, error) {
+	if !configLoaded {
+		return startupToggleResult{}, errStartupConfigUnavailable
+	}
+	return toggleStartupAndPersist(ctx, current, active, registrar, startup, persist)
 }
 
 // toggleStartupAndPersist derives the next value from the OS-observed state,
