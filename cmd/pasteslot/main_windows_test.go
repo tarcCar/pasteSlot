@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -78,7 +79,9 @@ func TestWithPlatformResourcesCleansEarlierResourceWhenTrayStartupFails(t *testi
 }
 
 func TestStartTrayWithNoticeShowsContentFreeStartupFailure(t *testing.T) {
-	startErr := errors.New("native tray failed")
+	slotTextMarker := "slot-text-marker-3.9"
+	clipboardTextMarker := "clipboard-text-marker-3.9"
+	startErr := errors.New("native tray failed: " + slotTextMarker + " " + clipboardTextMarker)
 	var title, message string
 	tray, err := startTrayWithNotice(
 		func() (trayRuntime, error) { return nil, startErr },
@@ -87,7 +90,7 @@ func TestStartTrayWithNoticeShowsContentFreeStartupFailure(t *testing.T) {
 	if tray != nil || !errors.Is(err, startErr) {
 		t.Fatalf("tray = %v, error = %v; want startup error", tray, err)
 	}
-	if title != "PasteSlot" || !strings.Contains(message, "system tray could not be initialized") || strings.Contains(message, startErr.Error()) {
+	if title != "PasteSlot" || !strings.Contains(message, "system tray could not be initialized") || strings.Contains(message, startErr.Error()) || strings.Contains(message, slotTextMarker) || strings.Contains(message, clipboardTextMarker) {
 		t.Fatalf("notice = (%q, %q), want fixed content-free startup guidance", title, message)
 	}
 }
@@ -155,9 +158,29 @@ func TestRouteTrayActionSelectsOnlySupportedActions(t *testing.T) {
 }
 
 func TestStartupStatusReadFailureIsNeverReportedAsOff(t *testing.T) {
-	message := startupStateMessage(contract.StartupState{}, errors.New("registry unavailable"))
-	if !strings.Contains(message, "unknown") || strings.Contains(message, "disabled") || strings.Contains(message, "Off") {
+	slotTextMarker := "slot-text-marker-3.9"
+	clipboardTextMarker := "clipboard-text-marker-3.9"
+	message := startupStateMessage(contract.StartupState{}, errors.New("registry unavailable: "+slotTextMarker+" "+clipboardTextMarker))
+	if !strings.Contains(message, "unknown") || strings.Contains(message, "disabled") || strings.Contains(message, "Off") || strings.Contains(message, slotTextMarker) || strings.Contains(message, clipboardTextMarker) {
 		t.Fatalf("unknown startup message = %q; want explicit unknown state", message)
+	}
+}
+
+func TestSettingsAndTrayFailureMessagesDoNotExposeSensitiveErrorDetails(t *testing.T) {
+	slotTextMarker := "slot-text-marker-3.9"
+	clipboardTextMarker := "clipboard-text-marker-3.9"
+	secretErr := errors.New("operation failed: " + slotTextMarker + " " + clipboardTextMarker)
+	messages := map[string]string{
+		"settings save":         settingsUpdateFailureMessage(secretErr, false),
+		"settings startup save": settingsUpdateFailureMessage(secretErr, true),
+		"startup state":         startupStateMessage(contract.StartupState{}, secretErr),
+		"startup toggle":        startupToggleFailureMessage(secretErr, startupToggleResult{}),
+		"tray target capture":   foregroundFailureMessage(secretErr),
+	}
+	for name, message := range messages {
+		if strings.Contains(message, slotTextMarker) || strings.Contains(message, clipboardTextMarker) {
+			t.Errorf("%s message exposed sensitive error detail: %q", name, message)
+		}
 	}
 }
 
@@ -883,14 +906,14 @@ func TestTrayStartupToggleUsesObservedStateAndPersistsMatchingPreference(t *test
 	shortcuts := newFakeShortcutRegistry(cfg)
 	active := activeRegistrationsFor(cfg)
 	var persisted config.Config
-	result, err := toggleStartupAndPersist(context.Background(), cfg, active, shortcuts, startup, func(candidate config.Config) error {
+	result, err := toggleStartupAndPersistIfConfigLoaded(context.Background(), true, cfg, active, shortcuts, startup, func(candidate config.Config) error {
 		persisted = candidate
 		return nil
 	})
 	if err != nil || !result.known || !result.state.Enabled || !result.config.Settings.StartOnLogin || !persisted.Settings.StartOnLogin {
 		t.Fatalf("first toggle = %#v, persisted = %v, error = %v; want enabled", result, persisted.Settings.StartOnLogin, err)
 	}
-	result, err = toggleStartupAndPersist(context.Background(), result.config, active, shortcuts, startup, func(candidate config.Config) error {
+	result, err = toggleStartupAndPersistIfConfigLoaded(context.Background(), true, result.config, active, shortcuts, startup, func(candidate config.Config) error {
 		persisted = candidate
 		return nil
 	})
@@ -904,13 +927,134 @@ func TestTrayStartupToggleReadFailureDoesNotPersistOrClaimOff(t *testing.T) {
 	cfg := config.Defaults()
 	startup := &fakeStartupManager{stateErr: readErr}
 	persistCalled := false
-	result, err := toggleStartupAndPersist(context.Background(), cfg, activeRegistrationsFor(cfg), newFakeShortcutRegistry(cfg), startup, func(config.Config) error {
+	result, err := toggleStartupAndPersistIfConfigLoaded(context.Background(), true, cfg, activeRegistrationsFor(cfg), newFakeShortcutRegistry(cfg), startup, func(config.Config) error {
 		persistCalled = true
 		return nil
 	})
 	if !errors.Is(err, readErr) || result.known || persistCalled || startup.setCalls != 0 {
 		t.Fatalf("toggle result = %#v, error = %v, persisted = %v; want unknown state and no changes", result, err, persistCalled)
 	}
+}
+
+func TestTrayStartupToggleRejectsInvalidConfigWithoutChangingFileOrStartup(t *testing.T) {
+	slotTextMarker := "slot-text-marker-3.9"
+	clipboardTextMarker := "clipboard-text-marker-3.9"
+	invalidConfig := []byte(`{"version":1,"slots":[{"id":"slot-1","name":"Slot 1","text":"` + slotTextMarker + ` ` + clipboardTextMarker + `","quick_key":"1"}`)
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, invalidConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, loadErr := persistence.LoadConfig(path)
+	if loadErr == nil {
+		t.Fatal("LoadConfig() unexpectedly accepted malformed recovery file")
+	}
+
+	cfg := config.Defaults()
+	startup := &fakeStartupManager{state: contract.StartupState{Enabled: false, Registered: false}}
+	persistCalled := false
+	result, toggleErr := toggleStartupAndPersistIfConfigLoaded(context.Background(), loadErr == nil, cfg, activeRegistrationsFor(cfg), newFakeShortcutRegistry(cfg), startup, func(candidate config.Config) error {
+		persistCalled = true
+		return persistence.SaveConfig(path, candidate)
+	})
+	if !errors.Is(toggleErr, errStartupConfigUnavailable) || result.known || result.committed {
+		t.Fatalf("toggle result = %#v, error = %v; want config-unavailable failure without a commit", result, toggleErr)
+	}
+	if startup.stateCalls != 0 || startup.setCalls != 0 || persistCalled {
+		t.Fatalf("startup reads = %d, startup writes = %d, persisted = %v; want no side effects", startup.stateCalls, startup.setCalls, persistCalled)
+	}
+	gotConfig, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotConfig, invalidConfig) {
+		t.Fatalf("invalid config file changed: got %q, want %q", gotConfig, invalidConfig)
+	}
+	message := startupToggleFailureMessage(toggleErr, result)
+	if !strings.Contains(message, "Repair the file and restart PasteSlot") || !strings.Contains(message, "original file was left untouched") || strings.Contains(message, slotTextMarker) || strings.Contains(message, clipboardTextMarker) {
+		t.Fatalf("invalid-config status = %q; want actionable, content-free recovery guidance", message)
+	}
+}
+
+func TestTrayStartupToggleWriteAndVerificationFailuresRemainAccurateAndContentFree(t *testing.T) {
+	slotTextMarker := "slot-text-marker-3.9"
+	clipboardTextMarker := "clipboard-text-marker-3.9"
+	secretErr := errors.New("startup failure: " + slotTextMarker + " " + clipboardTextMarker)
+	cfg := config.Defaults()
+	active := activeRegistrationsFor(cfg)
+
+	t.Run("write failure reports observed state", func(t *testing.T) {
+		startup := &fakeStartupManager{state: contract.StartupState{}, setErr: secretErr}
+		result, err := toggleStartupAndPersistIfConfigLoaded(context.Background(), true, cfg, active, newFakeShortcutRegistry(cfg), startup, func(config.Config) error {
+			t.Fatal("persistence ran after startup write failure")
+			return nil
+		})
+		if err == nil || result.committed || !result.known {
+			t.Fatalf("toggle result = %#v, error = %v; want failed, uncommitted operation with known state", result, err)
+		}
+		message := startupToggleFailureMessage(err, result)
+		if !strings.Contains(message, "change failed") || !strings.Contains(message, "disabled") || strings.Contains(message, "enabled") || strings.Contains(message, slotTextMarker) || strings.Contains(message, clipboardTextMarker) {
+			t.Fatalf("write failure status = %q; want observed disabled state and no error detail", message)
+		}
+	})
+
+	t.Run("persistence and startup rollback failures report partial recovery", func(t *testing.T) {
+		startup := &fakeStartupManager{rollbackErr: secretErr}
+		persistErr := errors.New("settings write failed: " + slotTextMarker + " " + clipboardTextMarker)
+		persistCalled := false
+		result, err := toggleStartupAndPersistIfConfigLoaded(context.Background(), true, cfg, active, newFakeShortcutRegistry(cfg), startup, func(config.Config) error {
+			persistCalled = true
+			return persistErr
+		})
+		if !errors.Is(err, errStartupRollback) || result.committed || !result.known || !result.state.Enabled || !result.state.Registered || !startup.state.Registered || startup.state.Registered != result.state.Registered || !persistCalled {
+			t.Fatalf("toggle result = %#v, startup = %#v, persisted = %v, error = %v; want failed persistence with an observed, unrestored startup state", result, startup.state, persistCalled, err)
+		}
+		message := startupToggleFailureMessage(err, result)
+		if !strings.Contains(message, "could not be saved") || !strings.Contains(message, "could not be restored") || !strings.Contains(message, "enabled") || !strings.Contains(message, "Open Settings to confirm or correct the actual state") || strings.Contains(message, slotTextMarker) || strings.Contains(message, clipboardTextMarker) {
+			t.Fatalf("rollback failure status = %q; want partial recovery guidance with observed state and no error detail", message)
+		}
+	})
+
+	t.Run("rollback failure with unreadable state directs the user to recheck", func(t *testing.T) {
+		stateReadErr := errors.New("state read failed: " + slotTextMarker + " " + clipboardTextMarker)
+		startup := &fakeStartupManager{
+			rollbackErr: secretErr,
+			stateResponses: []fakeStartupStateResponse{
+				{state: contract.StartupState{}},
+				{err: stateReadErr},
+			},
+		}
+		result, err := toggleStartupAndPersistIfConfigLoaded(context.Background(), true, cfg, active, newFakeShortcutRegistry(cfg), startup, func(config.Config) error {
+			return errors.New("settings write failed: " + slotTextMarker + " " + clipboardTextMarker)
+		})
+		if !errors.Is(err, errStartupRollback) || result.committed || result.known {
+			t.Fatalf("toggle result = %#v, error = %v; want rollback failure and unknown actual state", result, err)
+		}
+		message := startupToggleFailureMessage(err, result)
+		if !strings.Contains(message, "could not be saved") || !strings.Contains(message, "could not be restored") || !strings.Contains(message, "actual state is unknown") || !strings.Contains(message, "Restart PasteSlot") || strings.Contains(message, slotTextMarker) || strings.Contains(message, clipboardTextMarker) {
+			t.Fatalf("rollback failure status = %q; want unknown-state recovery guidance without error detail", message)
+		}
+	})
+
+	t.Run("verification mismatch reports committed preference and observed state", func(t *testing.T) {
+		startup := &fakeStartupManager{
+			stateResponses: []fakeStartupStateResponse{
+				{state: contract.StartupState{}},
+				{state: contract.StartupState{}},
+			},
+		}
+		var persisted config.Config
+		result, err := toggleStartupAndPersistIfConfigLoaded(context.Background(), true, cfg, active, newFakeShortcutRegistry(cfg), startup, func(candidate config.Config) error {
+			persisted = candidate
+			return nil
+		})
+		if !errors.Is(err, contract.ErrStartupFailed) || !result.committed || !result.known || !persisted.Settings.StartOnLogin {
+			t.Fatalf("toggle result = %#v, persisted start_on_login = %v, error = %v; want committed preference and observed mismatch", result, persisted.Settings.StartOnLogin, err)
+		}
+		message := startupToggleFailureMessage(err, result)
+		if !strings.Contains(message, "Settings were saved") || !strings.Contains(message, "could not be confirmed") || !strings.Contains(message, "disabled") || strings.Contains(message, slotTextMarker) || strings.Contains(message, clipboardTextMarker) {
+			t.Fatalf("verification failure status = %q; want committed preference, observed state, and no error detail", message)
+		}
+	})
 }
 
 func changedShortcutConfig() (config.Config, config.Config) {
@@ -930,14 +1074,25 @@ type fakeShortcutRegistry struct {
 }
 
 type fakeStartupManager struct {
-	state       contract.StartupState
-	stateErr    error
-	setErr      error
-	rollbackErr error
-	setCalls    int
+	state          contract.StartupState
+	stateErr       error
+	stateCalls     int
+	stateResponses []fakeStartupStateResponse
+	setErr         error
+	rollbackErr    error
+	setCalls       int
+}
+
+type fakeStartupStateResponse struct {
+	state contract.StartupState
+	err   error
 }
 
 func (f *fakeStartupManager) State(context.Context) (contract.StartupState, error) {
+	f.stateCalls++
+	if index := f.stateCalls - 1; index < len(f.stateResponses) {
+		return f.stateResponses[index].state, f.stateResponses[index].err
+	}
 	return f.state, f.stateErr
 }
 

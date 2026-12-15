@@ -611,35 +611,19 @@ func runOwned() error {
 							startupTogglePending.Set(true)
 							runAsyncWithUI(app.Post,
 								func() (startupToggleResult, error) {
-									return toggleStartupAndPersist(context.Background(), current, activeShortcuts, hotkeys, startupManager, func(cfg config.Config) error {
+									return toggleStartupAndPersistIfConfigLoaded(context.Background(), loadErr == nil, current, activeShortcuts, hotkeys, startupManager, func(cfg config.Config) error {
 										return persistence.SaveConfig(configPath, cfg)
 									})
 								},
 								func(result startupToggleResult, err error) {
 									startupTogglePending.Set(false)
 									if err != nil {
-										if errors.Is(err, platform.ErrStartupCommandTooLong) {
-											lastAction.Set(startupCommandTooLongMessage())
-											return
-										}
 										if result.committed {
 											if updated, updateErr := appcore.NewCoordinator(result.config); updateErr == nil {
 												coordinator = updated
 											}
 										}
-										if result.known {
-											prefix := "Start on login change failed. "
-											if result.committed {
-												prefix = "Settings were saved, but startup state could not be confirmed. "
-											}
-											lastAction.Set(prefix + startupStateMessage(result.state, nil))
-										} else {
-											if result.committed {
-												lastAction.Set("Settings were saved, but Start on login state is unknown. Open Settings to check it.")
-											} else {
-												lastAction.Set("Start on login state is unknown. Open Settings to check it; no success was reported.")
-											}
-										}
+										lastAction.Set(startupToggleFailureMessage(err, result))
 										return
 									}
 									if updated, updateErr := appcore.NewCoordinator(result.config); updateErr == nil {
@@ -809,6 +793,33 @@ func startupStateMessage(state contract.StartupState, err error) string {
 
 func startupStateReadFailureMessage() string {
 	return "Start on login state is unknown because Windows could not be read. Open Settings to retry; PasteSlot will not assume a state."
+}
+
+func startupToggleFailureMessage(err error, result startupToggleResult) string {
+	if errors.Is(err, errStartupConfigUnavailable) {
+		return "Start on login cannot be changed because the configuration file could not be loaded. Repair the file and restart PasteSlot; the original file was left untouched."
+	}
+	if errors.Is(err, platform.ErrStartupCommandTooLong) {
+		return startupCommandTooLongMessage()
+	}
+	if errors.Is(err, errStartupRollback) || errors.Is(err, platform.ErrStartupRollback) {
+		prefix := "Settings could not be saved and the Start on login state could not be restored. "
+		if result.known {
+			return prefix + startupStateMessage(result.state, nil) + " Open Settings to confirm or correct the actual state."
+		}
+		return prefix + "The actual state is unknown. Restart PasteSlot and reopen Settings to check it."
+	}
+	if result.known {
+		prefix := "Start on login change failed. "
+		if result.committed {
+			prefix = "Settings were saved, but startup state could not be confirmed. "
+		}
+		return prefix + startupStateMessage(result.state, nil)
+	}
+	if result.committed {
+		return "Settings were saved, but Start on login state is unknown. Open Settings to check it."
+	}
+	return "Start on login state is unknown. Open Settings to check it; no success was reported."
 }
 
 func settingsUpdateFailureMessage(err error, startupChanged bool) string {
