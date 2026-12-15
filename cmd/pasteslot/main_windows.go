@@ -591,7 +591,11 @@ func runOwned() error {
 								func() (contract.TargetToken, error) { return hotkeys.Capture(context.Background()) },
 								func(target contract.TargetToken, err error) {
 									if err != nil {
-										lastAction.Set(foregroundFailureMessage(err))
+										surfaceTrayFailure(foregroundFailureMessage(err), lastAction.Set, func() {
+											if window := app.FindWindow(mainWindowID); window != nil {
+												_ = window.Show()
+											}
+										})
 										return
 									}
 									openPaste(target)

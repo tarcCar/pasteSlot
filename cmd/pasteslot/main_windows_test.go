@@ -217,6 +217,36 @@ func TestSurfaceTrayFailureHandlesMissingWindowCallback(t *testing.T) {
 	}
 }
 
+func TestTrayOpenPasteCaptureFailureShowsContentFreeStatusBeforeWindow(t *testing.T) {
+	slotTextMarker := "slot-text-marker-3.9"
+	clipboardTextMarker := "clipboard-text-marker-3.9"
+	captureErr := errors.New("foreground capture failed: " + slotTextMarker + " " + clipboardTextMarker)
+	message := foregroundFailureMessage(captureErr)
+	var status string
+	var order []string
+	showCalls := 0
+	surfaceTrayFailure(
+		message,
+		func(got string) {
+			status = got
+			order = append(order, "status")
+		},
+		func() {
+			if status != message {
+				t.Errorf("window shown before status was set: status = %q", status)
+			}
+			showCalls++
+			order = append(order, "show")
+		},
+	)
+	if status != "PasteSlot could not capture a usable foreground target." || showCalls != 1 || !reflect.DeepEqual(order, []string{"status", "show"}) {
+		t.Fatalf("status = %q, show calls = %d, order = %v; want fixed content-free status first, then one show", status, showCalls, order)
+	}
+	if strings.Contains(status, slotTextMarker) || strings.Contains(status, clipboardTextMarker) {
+		t.Fatalf("tray capture status exposed sensitive error text: %q", status)
+	}
+}
+
 func TestSettingsUpdateFailureMessagePrioritizesStartupRollbackWithShortcutConflict(t *testing.T) {
 	err := errors.Join(platform.ErrShortcutConflict, errStartupRollback)
 	message := settingsUpdateFailureMessage(err, true)
