@@ -28,6 +28,7 @@ func TestTrayActionForCommand(t *testing.T) {
 	}{
 		{menuSettings, contract.TrayOpenSettings},
 		{menuPaste, contract.TrayOpenPaste},
+		{menuStartup, contract.TrayToggleStartup},
 		{menuQuit, contract.TrayQuit},
 		{0, ""},
 		{9999, ""},

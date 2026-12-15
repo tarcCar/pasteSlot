@@ -258,3 +258,60 @@ func TestSettingsViewDeclaresStartupUnavailableAndActions(t *testing.T) {
 		t.Fatalf("off label = %q", got)
 	}
 }
+
+func TestStartupSettingsUseObservedStateAndOnlyChangeConfigAfterExplicitRequest(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Settings.StartOnLogin = true // A persisted preference is not observed OS state.
+	fields := NewSettingsFieldsWithStartup(cfg, false, false)
+	if fields.StartOnLogin.Get() {
+		t.Fatal("startup form used the persisted preference instead of the observed disabled state")
+	}
+	if got := startupButtonLabel(fields.StartOnLogin.Get(), fields.StartupChanged); got != "Start on login: Off" {
+		t.Fatalf("startup button label = %q", got)
+	}
+
+	candidate := cloneSettingsConfig(cfg)
+	if !applyFields(&candidate, fields) {
+		t.Fatal("unchanged settings fields did not apply")
+	}
+	if !candidate.Settings.StartOnLogin {
+		t.Fatal("untouched startup field mutated the persisted preference")
+	}
+
+	fields.StartOnLogin.Set(true)
+	fields.StartupChanged = true
+	if !applyFields(&candidate, fields) || !candidate.Settings.StartOnLogin {
+		t.Fatal("explicit startup request was not applied to the candidate")
+	}
+	if got := startupButtonLabel(fields.StartOnLogin.Get(), fields.StartupChanged); got != "Start on login: On (unsaved)" {
+		t.Fatalf("pending startup button label = %q", got)
+	}
+	fields.acceptStartupChange()
+	if fields.StartupChanged || fields.startupInitiallyMismatchValue {
+		t.Fatal("successful startup apply did not clear pending/mismatch state")
+	}
+}
+
+func TestUnknownAndMismatchedStartupStatesRemainExplicit(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Settings.StartOnLogin = true
+	unknown := NewSettingsFieldsWithStartupUnavailable(cfg, startupUnknownMessage)
+	if strings.Contains(strings.ToLower(unknown.startupMessage), "off") || !strings.Contains(unknown.startupMessage, "could not be read") {
+		t.Fatalf("unknown startup state message = %q", unknown.startupMessage)
+	}
+	candidate := cloneSettingsConfig(cfg)
+	if !applyFields(&candidate, unknown) || !candidate.Settings.StartOnLogin {
+		t.Fatal("unknown startup state changed the persisted preference")
+	}
+
+	mismatched := NewSettingsFieldsWithStartup(cfg, false, true)
+	if !mismatched.startupMismatch || !strings.Contains(mismatched.startupMessage, "different executable") {
+		t.Fatalf("mismatched startup state = %#v", mismatched)
+	}
+	mismatched.StartOnLogin.Set(true)
+	mismatched.StartupChanged = true
+	resetSettingsFields(mismatched, cfg)
+	if !mismatched.startupMismatch || mismatched.StartupChanged || mismatched.StartOnLogin.Get() {
+		t.Fatal("cancel did not restore the initial mismatched startup state")
+	}
+}

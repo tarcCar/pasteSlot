@@ -69,6 +69,7 @@ This package currently supplies the model and defaults. Config path resolution, 
 ```go
 type Hotkeys interface { Register(context.Context, ShortcutBinding) error; Events() <-chan HotkeyEvent; Close() error }
 type Tray interface { Start(context.Context, []TrayAction) (<-chan TrayEvent, error); Close() error }
+type Startup interface { State(context.Context) (StartupState, error); SetEnabled(context.Context, bool) (StartupChange, error) }
 type Foreground interface { Capture(context.Context) (TargetToken, error); Restore(context.Context, TargetToken) error }
 type TextCapture interface { CaptureSelectedText(context.Context, TargetToken, CaptureOptions) (CaptureResult, error) }
 type TextPaster interface { PasteText(context.Context, TargetToken, string) (PasteResult, error) }
@@ -77,7 +78,7 @@ type TextPaster interface { PasteText(context.Context, TargetToken, string) (Pas
 These contracts are in `internal/platform/platform.go`; they are not a GOUI API or a claim that any adapter is implemented. In particular:
 
 - Shortcut registration outcome is separate from later shortcut events. `platform.Failure` provides typed unsupported, permission-required/denied, conflict, cancellation, timeout, stale, clipboard-not-preservable, clipboard-owner-mismatch, and generic failure categories inspectable with `errors.Is`; its diagnostic string does not include supplied operation strings or text.
-- Tray, foreground capture/restoration, explicit text capture, and paste are separate capabilities. Startup integration is deferred until an application use case establishes its contract.
+- Tray, startup, foreground capture/restoration, explicit text capture, and paste are separate capabilities. Startup state is queried from the operating system and is never inferred from the JSON preference. A returned startup change retains an opaque rollback snapshot so a later config-write failure can restore the prior OS value without exposing its command to shared code.
 - Clipboard snapshot/restore semantics must account for ownership and delayed reads. Avoid guaranteeing restoration until tested.
 - `TargetToken` is opaque to shared workflow code; the OS adapter owns its mapping and lifetime.
 - `TextCapture` exposes non-empty `CaptureResult.Text` only for a fresh explicit copy. On error it never exposes clipboard text, but may report that copy input could have changed the clipboard. Freshness evidence and clipboard restoration limitations remain adapter-specific.
@@ -130,7 +131,9 @@ The Windows adapter checks every format in the prior clipboard before offering p
 
 ### Windows first
 
-Validate global shortcut registration, tray lifecycle, foreground capture/restore, clipboard write/read, explicit copy, synthesized paste, packaging, and high-DPI behavior. Resource-use characterization is optional. Use the native Windows APIs through a small Go adapter or maintained Go bindings selected during POC. Avoid unsafe calls without lifetime/error handling.
+Validate global shortcut registration, tray lifecycle, foreground capture/restore, clipboard write/read, explicit copy, synthesized paste, startup registration, packaging, and high-DPI behavior. Resource-use characterization is optional. Use the native Windows APIs through a small Go adapter or maintained Go bindings selected during POC. Avoid unsafe calls without lifetime/error handling.
+
+The startup adapter uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` with the current executable path, quotes the command, rejects commands longer than the documented 260-character Run-key limit, and verifies each change by reading the value back. Settings and app status after a tray action describe the registry registration, not proof that Windows will launch PasteSlot at an exact time; Windows may delay Run-key applications. If the registered command targets another executable, surface the mismatch and require an explicit replace or remove action. Do not silently repair it during a read; allow removal even when the current executable path is too long to register.
 
 The Phase 0 save prototype showed that the default shortcut can insert a literal character into the target. The observed failure is consistent with a key timing issue during simulated copy. Task 3.5a owns the fix and the remaining native acceptance checks. Keep the copy request inside the Windows adapter and revalidate foreground focus before injecting input after shortcut key release. Complete these checks before enabling selected-text capture in the Windows MVP.
 
@@ -145,7 +148,7 @@ Start with an explicitly scoped X11 adapter if product requirements allow. Inves
 ## 11. Reliability and privacy
 
 - Single-instance ownership prevents duplicate hotkey registration and tray icons.
-- Startup errors and lost hotkey registrations are visible from settings/tray.
+- Startup registration state and errors are visible from settings/tray; unknown state is not shown as Off.
 - The Windows executable acquires a session-scoped named mutex before initializing configuration or shared OS resources; duplicate launches show a content-free notice and exit. The guard is released after application shutdown and on startup failure.
 - Cancellation never mutates slot data.
 - Paste operations are serialized; popup repeats cannot launch concurrent clipboard writes.

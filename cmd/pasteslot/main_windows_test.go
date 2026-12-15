@@ -144,12 +144,59 @@ func TestRouteTrayActionSelectsOnlySupportedActions(t *testing.T) {
 	var got []string
 	routeTrayAction(contract.TrayOpenSettings, trayActionHandlers{openSettings: func() { got = append(got, "settings") }})
 	routeTrayAction(contract.TrayOpenPaste, trayActionHandlers{openPaste: func() { got = append(got, "paste") }})
+	routeTrayAction(contract.TrayToggleStartup, trayActionHandlers{toggleStartup: func() { got = append(got, "startup") }})
 	routeTrayAction(contract.TrayQuit, trayActionHandlers{quit: func() { got = append(got, "quit") }})
 	routeTrayAction(contract.TrayOpenSave, trayActionHandlers{openPaste: func() { got = append(got, "wrong") }})
 	routeTrayAction(contract.TrayToggleStartup, trayActionHandlers{openSettings: func() { got = append(got, "wrong") }})
-	want := []string{"settings", "paste", "quit"}
+	want := []string{"settings", "paste", "startup", "quit"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("handled actions = %v, want %v", got, want)
+	}
+}
+
+func TestStartupStatusReadFailureIsNeverReportedAsOff(t *testing.T) {
+	message := startupStateMessage(contract.StartupState{}, errors.New("registry unavailable"))
+	if !strings.Contains(message, "unknown") || strings.Contains(message, "disabled") || strings.Contains(message, "Off") {
+		t.Fatalf("unknown startup message = %q; want explicit unknown state", message)
+	}
+}
+
+func TestSettingsUpdateFailureMessagePrioritizesStartupRollbackWithShortcutConflict(t *testing.T) {
+	err := errors.Join(platform.ErrShortcutConflict, errStartupRollback)
+	message := settingsUpdateFailureMessage(err, true)
+	if !strings.Contains(message, "Shortcut conflict") || !strings.Contains(message, "Start on login state could not be restored") || !strings.Contains(message, "Reopen Settings") {
+		t.Fatalf("combined failure message = %q; want conflict and startup rollback guidance", message)
+	}
+	if strings.Contains(message, "Previous settings remain active") {
+		t.Fatalf("combined failure message falsely claims prior settings remain active: %q", message)
+	}
+}
+
+func TestSettingsUpdateFailureMessagePreservesShortcutRollbackWhenStartupChanged(t *testing.T) {
+	err := errors.Join(errors.New("config write failed"), errShortcutRollback)
+	message := settingsUpdateFailureMessage(err, true)
+	if !strings.Contains(message, "one or more previous shortcuts could not be restored") || !strings.Contains(message, "Restart PasteSlot") {
+		t.Fatalf("shortcut rollback message = %q; want explicit partial-failure recovery guidance", message)
+	}
+	if strings.Contains(message, "Start on login could not be changed") {
+		t.Fatalf("shortcut rollback message was hidden by startup status: %q", message)
+	}
+}
+
+func TestSettingsUpdateFailureMessageReportsBothRollbackFailures(t *testing.T) {
+	err := errors.Join(platform.ErrShortcutConflict, errShortcutRollback, errStartupRollback)
+	message := settingsUpdateFailureMessage(err, true)
+	if !strings.Contains(message, "Shortcut conflict") || !strings.Contains(message, "previous shortcut registrations") || !strings.Contains(message, "Start on login could not be restored") || !strings.Contains(message, "Restart PasteSlot") {
+		t.Fatalf("combined rollback message = %q; want both partial failures and recovery guidance", message)
+	}
+	if strings.Contains(message, "Previous settings remain active") {
+		t.Fatalf("combined rollback message falsely claims prior settings remain active: %q", message)
+	}
+}
+func TestStartupCommandLengthFailureExplainsRecovery(t *testing.T) {
+	message := startupCommandTooLongMessage()
+	if !strings.Contains(message, "260 characters") || !strings.Contains(message, "shorter path") || !strings.Contains(message, "can still be removed") {
+		t.Fatalf("command-length message = %q; want path and removal guidance", message)
 	}
 }
 
@@ -776,6 +823,96 @@ func TestUpdateConfigAndShortcutsRejectsUnsupportedCandidateBeforeSideEffects(t 
 	}
 }
 
+func TestStartupSettingIsAppliedBeforePersistenceAndRolledBackOnFailure(t *testing.T) {
+	cfg := config.Defaults()
+	candidate := cfg
+	candidate.Settings.StartOnLogin = true
+	startup := &fakeStartupManager{}
+	shortcuts := newFakeShortcutRegistry(cfg)
+	active := activeRegistrationsFor(cfg)
+	persistErr := errors.New("config write failed")
+	err := updateConfigAndShortcutsAndStartup(context.Background(), candidate, active, shortcuts, startup, true, func(config.Config) error {
+		if !startup.state.Enabled {
+			t.Fatal("startup registration was not applied before config persistence")
+		}
+		return persistErr
+	})
+	if !errors.Is(err, persistErr) {
+		t.Fatalf("update error = %v; want persistence failure", err)
+	}
+	if startup.state.Enabled || startup.state.Registered || startup.setCalls != 1 {
+		t.Fatalf("startup after failed persistence = %#v; want rollback to disabled", startup.state)
+	}
+}
+
+func TestStartupSettingRollbackFailureIsReported(t *testing.T) {
+	cfg := config.Defaults()
+	candidate := cfg
+	candidate.Settings.StartOnLogin = true
+	startup := &fakeStartupManager{rollbackErr: errors.New("rollback denied")}
+	shortcuts := newFakeShortcutRegistry(cfg)
+	active := activeRegistrationsFor(cfg)
+	err := updateConfigAndShortcutsAndStartup(context.Background(), candidate, active, shortcuts, startup, true, func(config.Config) error {
+		return errors.New("config write failed")
+	})
+	if !errors.Is(err, errStartupRollback) || !startup.state.Enabled {
+		t.Fatalf("update error = %v, startup state = %#v; want visible rollback failure", err, startup.state)
+	}
+}
+
+func TestInvalidSettingsDoNotTouchStartupRegistration(t *testing.T) {
+	cfg := config.Defaults()
+	candidate := cfg
+	candidate.Settings.StartOnLogin = true
+	candidate.Shortcuts.Save = candidate.Shortcuts.Paste
+	startup := &fakeStartupManager{}
+	shortcuts := newFakeShortcutRegistry(cfg)
+	persistCalled := false
+	err := updateConfigAndShortcutsAndStartup(context.Background(), candidate, activeRegistrationsFor(cfg), shortcuts, startup, true, func(config.Config) error {
+		persistCalled = true
+		return nil
+	})
+	if err == nil || startup.setCalls != 0 || persistCalled {
+		t.Fatalf("invalid candidate side effects: err=%v startup calls=%d persisted=%v", err, startup.setCalls, persistCalled)
+	}
+}
+
+func TestTrayStartupToggleUsesObservedStateAndPersistsMatchingPreference(t *testing.T) {
+	cfg := config.Defaults()
+	startup := &fakeStartupManager{}
+	shortcuts := newFakeShortcutRegistry(cfg)
+	active := activeRegistrationsFor(cfg)
+	var persisted config.Config
+	result, err := toggleStartupAndPersist(context.Background(), cfg, active, shortcuts, startup, func(candidate config.Config) error {
+		persisted = candidate
+		return nil
+	})
+	if err != nil || !result.known || !result.state.Enabled || !result.config.Settings.StartOnLogin || !persisted.Settings.StartOnLogin {
+		t.Fatalf("first toggle = %#v, persisted = %v, error = %v; want enabled", result, persisted.Settings.StartOnLogin, err)
+	}
+	result, err = toggleStartupAndPersist(context.Background(), result.config, active, shortcuts, startup, func(candidate config.Config) error {
+		persisted = candidate
+		return nil
+	})
+	if err != nil || !result.known || result.state.Enabled || result.state.Registered || result.config.Settings.StartOnLogin || persisted.Settings.StartOnLogin {
+		t.Fatalf("second toggle = %#v, persisted = %v, error = %v; want disabled", result, persisted.Settings.StartOnLogin, err)
+	}
+}
+
+func TestTrayStartupToggleReadFailureDoesNotPersistOrClaimOff(t *testing.T) {
+	readErr := errors.New("startup state unavailable")
+	cfg := config.Defaults()
+	startup := &fakeStartupManager{stateErr: readErr}
+	persistCalled := false
+	result, err := toggleStartupAndPersist(context.Background(), cfg, activeRegistrationsFor(cfg), newFakeShortcutRegistry(cfg), startup, func(config.Config) error {
+		persistCalled = true
+		return nil
+	})
+	if !errors.Is(err, readErr) || result.known || persistCalled || startup.setCalls != 0 {
+		t.Fatalf("toggle result = %#v, error = %v, persisted = %v; want unknown state and no changes", result, err, persistCalled)
+	}
+}
+
 func changedShortcutConfig() (config.Config, config.Config) {
 	current := config.Defaults()
 	candidate := config.Defaults()
@@ -790,6 +927,44 @@ type fakeShortcutRegistry struct {
 	failAt     map[int]error
 	failAction platform.Action
 	failErr    error
+}
+
+type fakeStartupManager struct {
+	state       contract.StartupState
+	stateErr    error
+	setErr      error
+	rollbackErr error
+	setCalls    int
+}
+
+func (f *fakeStartupManager) State(context.Context) (contract.StartupState, error) {
+	return f.state, f.stateErr
+}
+
+func (f *fakeStartupManager) SetEnabled(_ context.Context, enabled bool) (contract.StartupChange, error) {
+	f.setCalls++
+	if f.setErr != nil {
+		return nil, f.setErr
+	}
+	previous := f.state
+	f.state = contract.StartupState{Enabled: enabled, Registered: enabled}
+	return &fakeStartupChange{manager: f, previous: previous, current: f.state}, nil
+}
+
+type fakeStartupChange struct {
+	manager  *fakeStartupManager
+	previous contract.StartupState
+	current  contract.StartupState
+}
+
+func (c *fakeStartupChange) State() contract.StartupState { return c.current }
+
+func (c *fakeStartupChange) Rollback(context.Context) error {
+	if c.manager.rollbackErr != nil {
+		return c.manager.rollbackErr
+	}
+	c.manager.state = c.previous
+	return nil
 }
 
 func newFakeShortcutRegistry(cfg config.Config) *fakeShortcutRegistry {

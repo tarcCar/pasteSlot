@@ -37,7 +37,8 @@ const (
 	trayIconID     = 1
 	menuSettings   = 1001
 	menuPaste      = 1002
-	menuQuit       = 1003
+	menuStartup    = 1003
+	menuQuit       = 1004
 )
 
 type trayPoint struct{ x, y int32 }
@@ -128,8 +129,8 @@ func startTray(ops trayOperations) (*Tray, error) {
 	return t, nil
 }
 
-// Events returns tray selections. Save and startup actions are omitted until
-// their platform behavior is implemented and validated.
+// Events returns tray selections. Save remains omitted until its native
+// acceptance is complete.
 func (t *Tray) Events() <-chan contract.TrayEvent { return t.events }
 
 // Close removes the icon and releases native resources. It is safe to repeat.
@@ -268,7 +269,7 @@ func appendTrayMenu(menu uintptr) error {
 		f    uint32
 		id   uintptr
 		text string
-	}{{mfString, menuSettings, "Settings"}, {mfString, menuPaste, "Open paste popup"}, {mfSeparator, 0, ""}, {mfString, menuQuit, "Quit"}} {
+	}{{mfString, menuSettings, "Settings"}, {mfString, menuPaste, "Open paste popup"}, {mfSeparator, 0, ""}, {mfString, menuStartup, "Start on Login"}, {mfString, menuQuit, "Quit"}} {
 		var p *uint16
 		if item.text != "" {
 			p, _ = syscall.UTF16PtrFromString(item.text)
@@ -320,6 +321,8 @@ func trayActionForCommand(command uintptr) contract.TrayAction {
 		return contract.TrayOpenSettings
 	case menuPaste:
 		return contract.TrayOpenPaste
+	case menuStartup:
+		return contract.TrayToggleStartup
 	case menuQuit:
 		return contract.TrayQuit
 	default:

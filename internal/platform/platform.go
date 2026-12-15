@@ -18,6 +18,7 @@ const (
 	CapabilityForeground Capability = "foreground"
 	CapabilityCapture    Capability = "capture"
 	CapabilityPaste      Capability = "paste"
+	CapabilityStartup    Capability = "startup"
 )
 
 // FailureKind classifies a capability failure without exposing native or user
@@ -68,6 +69,7 @@ var (
 	ErrClipboardNotPreservable = errors.New("platform: clipboard cannot be safely preserved")
 	ErrClipboardOwnerMismatch  = errors.New("platform: clipboard data did not come from the selected target")
 	ErrFailed                  = errors.New("platform: operation failed")
+	ErrStartupFailed           = errors.New("platform: startup registration failed")
 )
 
 // Failure is a content-free, machine-classifiable capability error.
@@ -174,6 +176,29 @@ type TrayEvent struct{ Action TrayAction }
 type Tray interface {
 	Start(context.Context, []TrayAction) (<-chan TrayEvent, error)
 	Close() error
+}
+
+// StartupState describes the observed per-user startup registration. Enabled
+// is true only when the entry targets this executable. Registered distinguishes
+// a missing entry from one that points at a different (possibly stale) path.
+type StartupState struct {
+	Enabled    bool
+	Registered bool
+}
+
+// StartupChange is an applied and verified startup registration change. The
+// adapter keeps its rollback snapshot opaque and restores it only if the current
+// value still matches the change it made.
+type StartupChange interface {
+	State() StartupState
+	Rollback(context.Context) error
+}
+
+// Startup reads, changes, and restores the platform's per-user logon
+// registration. State is observed from the OS, not inferred from config.
+type Startup interface {
+	State(context.Context) (StartupState, error)
+	SetEnabled(context.Context, bool) (StartupChange, error)
 }
 
 // Foreground captures and restores the user's foreground target where the

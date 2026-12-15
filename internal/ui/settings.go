@@ -18,6 +18,9 @@ const (
 	settingsSaveFailedMessage = "Settings could not be saved. Your changes are still available to retry."
 	settingsSavingMessage     = "Applying settings…"
 	startupUnavailableMessage = "Start on login is unavailable on this platform. The saved preference does not change OS startup behavior."
+	startupUnknownMessage     = "Windows startup state could not be read. The control is unavailable until the state can be checked."
+	startupMismatchMessage    = "A Start on login entry exists for a different executable. Choose an explicit repair or removal."
+	startupLogonDelayMessage  = "Windows may delay starting apps after sign-in."
 )
 
 // SettingsSession owns a defensive active configuration and an editable draft.
@@ -162,13 +165,20 @@ func (s *SettingsSession) Cancel() {
 // SettingsFields is the mutable input state owned by one settings view.
 // Callers should create a new instance for each view/session.
 type SettingsFields struct {
-	Slots            []slotSettingsFields
-	PasteModifiers   ui.State[string]
-	PasteKey         ui.State[string]
-	SaveModifiers    ui.State[string]
-	SaveKey          ui.State[string]
-	ConfirmOverwrite ui.State[bool]
-	Status           ui.State[string]
+	Slots                         []slotSettingsFields
+	PasteModifiers                ui.State[string]
+	PasteKey                      ui.State[string]
+	SaveModifiers                 ui.State[string]
+	SaveKey                       ui.State[string]
+	ConfirmOverwrite              ui.State[bool]
+	StartOnLogin                  ui.State[bool]
+	Status                        ui.State[string]
+	StartupChanged                bool
+	startupSupported              bool
+	startupMismatch               bool
+	startupInitially              bool
+	startupInitiallyMismatchValue bool
+	startupMessage                string
 }
 
 type slotSettingsFields struct {
@@ -187,7 +197,9 @@ func NewSettingsFields(cfg config.Config) *SettingsFields {
 		SaveModifiers:    ui.MakeState(formatModifiers(cfg.Shortcuts.Save.Modifiers)),
 		SaveKey:          ui.MakeState(cfg.Shortcuts.Save.Key),
 		ConfirmOverwrite: ui.MakeState(cfg.Settings.ConfirmOverwrite),
+		StartOnLogin:     ui.MakeState(cfg.Settings.StartOnLogin),
 		Status:           ui.MakeState(""),
+		startupMessage:   startupUnavailableMessage,
 	}
 	for i, slot := range cfg.Slots {
 		fields.Slots[i] = slotSettingsFields{
@@ -200,10 +212,38 @@ func NewSettingsFields(cfg config.Config) *SettingsFields {
 	return fields
 }
 
+// NewSettingsFieldsWithStartup initializes the Windows startup control from
+// the observed OS state. A mismatched entry remains explicit until the user
+// chooses to replace it or remove it.
+func NewSettingsFieldsWithStartup(cfg config.Config, enabled, mismatched bool) *SettingsFields {
+	fields := NewSettingsFields(cfg)
+	fields.startupSupported = true
+	fields.startupMismatch = mismatched
+	fields.startupInitially = enabled
+	fields.startupInitiallyMismatchValue = mismatched
+	fields.StartOnLogin.Set(enabled)
+	fields.startupMessage = startupLogonDelayMessage
+	if mismatched {
+		fields.startupMessage = startupMismatchMessage
+	}
+	return fields
+}
+
+// NewSettingsFieldsWithStartupUnavailable keeps the regular settings usable
+// while presenting an unknown startup state instead of incorrectly showing Off.
+func NewSettingsFieldsWithStartupUnavailable(cfg config.Config, message string) *SettingsFields {
+	fields := NewSettingsFields(cfg)
+	fields.startupMessage = strings.TrimSpace(message)
+	if fields.startupMessage == "" {
+		fields.startupMessage = startupUnknownMessage
+	}
+	return fields
+}
+
 // Settings builds the shared settings view. It edits a local form draft and
 // submits a validated defensive copy through session's persistence callback.
-// Startup is displayed as unavailable because no platform capability contract
-// currently owns that behavior.
+// Startup is displayed as unavailable by default. Windows callers can provide
+// observed startup fields while other platforms remain explicit about support.
 func Settings(session *SettingsSession, fields *SettingsFields, onCancel func()) (ui.View, error) {
 	return settingsView(session, fields, onCancel, nil)
 }
@@ -246,7 +286,7 @@ func settingsView(session *SettingsSession, fields *SettingsFields, onCancel fun
 			ui.Button(overwriteButtonLabel(fields.ConfirmOverwrite.Get())).OnClick(func() {
 				fields.ConfirmOverwrite.Set(!fields.ConfirmOverwrite.Peek())
 			}),
-			ui.Label(startupUnavailableMessage),
+			startupSettingsView(fields),
 			ui.Label().BindText(&fields.Status),
 			ui.Button("Save settings").OnClick(func() {
 				if submit != nil && session.Saving() {
@@ -268,11 +308,16 @@ func settingsView(session *SettingsSession, fields *SettingsFields, onCancel fun
 					fields.Status.Set(session.Status())
 					submit(candidate, func(succeeded bool, message string) {
 						session.CompleteSave(candidate, succeeded, message)
+						if succeeded {
+							fields.acceptStartupChange()
+						}
 						fields.Status.Set(session.Status())
 					})
 					return
 				}
-				_ = session.Save()
+				if err := session.Save(); err == nil {
+					fields.acceptStartupChange()
+				}
 				fields.Status.Set(session.Status())
 			}),
 			ui.Button("Cancel").OnClick(func() {
@@ -309,6 +354,20 @@ func resetSettingsFields(fields *SettingsFields, cfg config.Config) {
 	fields.SaveModifiers.Set(formatModifiers(cfg.Shortcuts.Save.Modifiers))
 	fields.SaveKey.Set(cfg.Shortcuts.Save.Key)
 	fields.ConfirmOverwrite.Set(cfg.Settings.ConfirmOverwrite)
+	fields.StartOnLogin.Set(fields.startupInitially)
+	fields.StartupChanged = false
+	fields.startupMismatch = fields.startupInitiallyMismatch()
+}
+
+func (fields *SettingsFields) acceptStartupChange() {
+	if fields == nil || !fields.startupSupported || !fields.StartupChanged {
+		return
+	}
+	fields.startupInitially = fields.StartOnLogin.Peek()
+	fields.startupInitiallyMismatchValue = false
+	fields.startupMismatch = false
+	fields.StartupChanged = false
+	fields.startupMessage = startupLogonDelayMessage
 }
 
 func applyFields(candidate *config.Config, fields *SettingsFields) bool {
@@ -334,7 +393,60 @@ func applyFields(candidate *config.Config, fields *SettingsFields) bool {
 	candidate.Shortcuts.Paste = config.Shortcut{Modifiers: pasteModifiers, Key: normalizeKey(fields.PasteKey.Peek())}
 	candidate.Shortcuts.Save = config.Shortcut{Modifiers: saveModifiers, Key: normalizeKey(fields.SaveKey.Peek())}
 	candidate.Settings.ConfirmOverwrite = fields.ConfirmOverwrite.Peek()
+	if fields.startupSupported && fields.StartupChanged {
+		candidate.Settings.StartOnLogin = fields.StartOnLogin.Peek()
+	}
 	return true
+}
+
+func startupSettingsView(fields *SettingsFields) ui.View {
+	if fields == nil || !fields.startupSupported {
+		message := startupUnavailableMessage
+		if fields != nil && fields.startupMessage != "" {
+			message = fields.startupMessage
+		}
+		return ui.Label(message)
+	}
+	if fields.startupMismatch {
+		return ui.VBox(
+			ui.Label(fields.startupMessage),
+			ui.Button("Use this executable at login").OnClick(func() {
+				fields.StartOnLogin.Set(true)
+				fields.StartupChanged = true
+				fields.startupMismatch = false
+				fields.startupMessage = "Save settings to replace the old startup entry."
+			}),
+			ui.Button("Remove the old startup entry").OnClick(func() {
+				fields.StartOnLogin.Set(false)
+				fields.StartupChanged = true
+				fields.startupMismatch = false
+				fields.startupMessage = "Save settings to remove the old startup entry."
+			}),
+		).Spacing(6)
+	}
+	return ui.VBox(
+		ui.Button(startupButtonLabel(fields.StartOnLogin.Get(), fields.StartupChanged)).OnClick(func() {
+			fields.StartOnLogin.Set(!fields.StartOnLogin.Peek())
+			fields.StartupChanged = true
+			fields.startupMessage = "Save settings to apply this startup change."
+		}),
+		ui.Label(fields.startupMessage),
+	).Spacing(6)
+}
+
+func startupButtonLabel(enabled, pending bool) string {
+	state := "Off"
+	if enabled {
+		state = "On"
+	}
+	if pending {
+		return "Start on login: " + state + " (unsaved)"
+	}
+	return "Start on login: " + state
+}
+
+func (fields *SettingsFields) startupInitiallyMismatch() bool {
+	return fields != nil && fields.startupSupported && fields.startupInitiallyMismatchValue
 }
 
 func parseModifiers(value string) ([]config.Modifier, bool) {

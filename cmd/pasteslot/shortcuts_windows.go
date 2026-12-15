@@ -3,10 +3,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	"pasteslot/internal/config"
+	contract "pasteslot/internal/platform"
 	platform "pasteslot/internal/platform/windows"
 )
 
@@ -16,6 +18,7 @@ type shortcutRegistrar interface {
 }
 
 var errShortcutRollback = errors.New("one or more shortcut registrations could not be restored")
+var errStartupRollback = errors.New("startup registration could not be restored")
 
 // shortcutRegistrations tracks the actual native registrations, independently
 // of the persisted config. A configured binding may be absent when Windows
@@ -106,6 +109,102 @@ func updateConfigAndShortcuts(candidate config.Config, active *shortcutRegistrat
 		return errors.Join(fmt.Errorf("persist settings: %w", err), rollbackShortcuts(registrar, active, changes))
 	}
 	return nil
+}
+
+// updateConfigAndShortcutsAndStartup applies an explicitly requested startup
+// change before persisting the config. If a later shortcut or persistence step
+// fails, the startup adapter restores its opaque prior registration snapshot.
+func updateConfigAndShortcutsAndStartup(
+	ctx context.Context,
+	candidate config.Config,
+	active *shortcutRegistrations,
+	registrar shortcutRegistrar,
+	startup contract.Startup,
+	startupChanged bool,
+	persist func(config.Config) error,
+) error {
+	if err := candidate.Validate(); err != nil {
+		return fmt.Errorf("validate settings: %w", err)
+	}
+	if !startupChanged {
+		return updateConfigAndShortcuts(candidate, active, registrar, persist)
+	}
+	if startup == nil {
+		return errors.New("startup settings are unavailable")
+	}
+	change, err := startup.SetEnabled(ctx, candidate.Settings.StartOnLogin)
+	if err != nil {
+		return fmt.Errorf("apply Windows startup setting: %w", err)
+	}
+	if change == nil {
+		return errors.New("startup update returned no verification state")
+	}
+	state := change.State()
+	if !startupStateMatches(state, candidate.Settings.StartOnLogin) {
+		return errors.Join(contract.ErrStartupFailed, rollbackStartup(ctx, change))
+	}
+	if err := updateConfigAndShortcuts(candidate, active, registrar, persist); err != nil {
+		return errors.Join(err, rollbackStartup(ctx, change))
+	}
+	return nil
+}
+
+func startupStateMatches(state contract.StartupState, enabled bool) bool {
+	if enabled {
+		return state.Enabled && state.Registered
+	}
+	return !state.Registered
+}
+
+func rollbackStartup(ctx context.Context, change contract.StartupChange) error {
+	if change == nil {
+		return nil
+	}
+	if err := change.Rollback(ctx); err != nil {
+		return errors.Join(errStartupRollback, err)
+	}
+	return nil
+}
+
+type startupToggleResult struct {
+	config    config.Config
+	state     contract.StartupState
+	known     bool
+	committed bool
+}
+
+// toggleStartupAndPersist derives the next value from the OS-observed state,
+// then commits the matching config preference through the same rollback-safe
+// settings transaction used by the Settings form.
+func toggleStartupAndPersist(
+	ctx context.Context,
+	current config.Config,
+	active *shortcutRegistrations,
+	registrar shortcutRegistrar,
+	startup contract.Startup,
+	persist func(config.Config) error,
+) (startupToggleResult, error) {
+	if startup == nil {
+		return startupToggleResult{}, errors.New("startup settings are unavailable")
+	}
+	state, err := startup.State(ctx)
+	if err != nil {
+		return startupToggleResult{}, fmt.Errorf("read Windows startup state: %w", err)
+	}
+	candidate := current
+	candidate.Settings.StartOnLogin = !state.Enabled
+	if err := updateConfigAndShortcutsAndStartup(ctx, candidate, active, registrar, startup, true, persist); err != nil {
+		observed, observeErr := startup.State(ctx)
+		return startupToggleResult{config: current, state: observed, known: observeErr == nil}, err
+	}
+	observed, err := startup.State(ctx)
+	if err != nil {
+		return startupToggleResult{config: candidate, committed: true}, fmt.Errorf("verify Windows startup state: %w", err)
+	}
+	if !startupStateMatches(observed, candidate.Settings.StartOnLogin) {
+		return startupToggleResult{config: candidate, state: observed, known: true, committed: true}, contract.ErrStartupFailed
+	}
+	return startupToggleResult{config: candidate, state: observed, known: true, committed: true}, nil
 }
 
 func swapRegisteredShortcuts(active *shortcutRegistrations, registrar shortcutRegistrar, changes *[]shortcutChange, pasteOld, saveOld, pasteNew, saveNew platform.Binding) error {
