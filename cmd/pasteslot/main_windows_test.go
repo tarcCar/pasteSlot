@@ -184,6 +184,39 @@ func TestSettingsAndTrayFailureMessagesDoNotExposeSensitiveErrorDetails(t *testi
 	}
 }
 
+func TestSurfaceTrayFailureSetsStatusBeforeShowingWindowOnce(t *testing.T) {
+	const message = "Start on login could not be changed; open Settings to retry."
+	var status string
+	var order []string
+	showCalls := 0
+	surfaceTrayFailure(
+		message,
+		func(got string) {
+			status = got
+			order = append(order, "status")
+		},
+		func() {
+			if status != message {
+				t.Errorf("window shown before status was set: status = %q", status)
+			}
+			showCalls++
+			order = append(order, "show")
+		},
+	)
+	if status != message || showCalls != 1 || !reflect.DeepEqual(order, []string{"status", "show"}) {
+		t.Fatalf("status = %q, show calls = %d, order = %v; want status first, then one show", status, showCalls, order)
+	}
+}
+
+func TestSurfaceTrayFailureHandlesMissingWindowCallback(t *testing.T) {
+	const message = "Start on login state is unknown."
+	var status string
+	surfaceTrayFailure(message, func(got string) { status = got }, nil)
+	if status != message {
+		t.Fatalf("status = %q, want retained error message when no window is available", status)
+	}
+}
+
 func TestSettingsUpdateFailureMessagePrioritizesStartupRollbackWithShortcutConflict(t *testing.T) {
 	err := errors.Join(platform.ErrShortcutConflict, errStartupRollback)
 	message := settingsUpdateFailureMessage(err, true)

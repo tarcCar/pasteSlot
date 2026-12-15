@@ -623,7 +623,11 @@ func runOwned() error {
 												coordinator = updated
 											}
 										}
-										lastAction.Set(startupToggleFailureMessage(err, result))
+										surfaceTrayFailure(startupToggleFailureMessage(err, result), lastAction.Set, func() {
+											if window := app.FindWindow(mainWindowID); window != nil {
+												_ = window.Show()
+											}
+										})
 										return
 									}
 									if updated, updateErr := appcore.NewCoordinator(result.config); updateErr == nil {
@@ -820,6 +824,17 @@ func startupToggleFailureMessage(err error, result startupToggleResult) string {
 		return "Settings were saved, but Start on login state is unknown. Open Settings to check it."
 	}
 	return "Start on login state is unknown. Open Settings to check it; no success was reported."
+}
+
+// surfaceTrayFailure stores the already-sanitized tray error before showing
+// the window, so the message is visible when a minimized window is restored.
+func surfaceTrayFailure(message string, setStatus func(string), showWindow func()) {
+	if setStatus != nil {
+		setStatus(message)
+	}
+	if showWindow != nil {
+		showWindow()
+	}
 }
 
 func settingsUpdateFailureMessage(err error, startupChanged bool) string {
