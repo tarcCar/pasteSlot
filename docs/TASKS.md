@@ -79,7 +79,15 @@ Tasks are ordered by dependency. Each implementation task should include focused
 
 ## Phase 5 — macOS
 
-- [ ] 5.1 Research and prototype global shortcut, status item, target focus, clipboard, and paste behavior on supported macOS versions.
+- [x] 5.1 Research and prototype global shortcut, status item, target focus, clipboard, and paste behavior on supported macOS versions.
+  A [standalone feasibility probe](MACOS_FEASIBILITY.md) and portable policy tests
+  are prepared. On Windows/amd64 with Go 1.26.5, `go test -count=1 ./internal/macosprobe`, `go test -count=1 ./...` and `go build ./...` passed.
+  A Darwin/arm64 cgo build attempt failed because clang is unavailable. Native
+  macOS compilation and behavior remain unverified. No supported macOS version
+  is established. Owner closure (2026-12-16) accepts the missing native build
+  and runtime verification because no Mac is available. This closes the research
+  task without establishing macOS support. Native verification remains open
+  for tasks 5.2–5.4.
 - [ ] 5.2 Implement macOS adapter and permission-state reporting.
 - [ ] 5.3 Verify app bundle identity, signing/notarization path, startup behavior, and installation UX.
 - [ ] 5.4 Run platform acceptance criteria and document permission/target-app limits before declaring support.
