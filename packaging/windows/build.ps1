@@ -56,8 +56,11 @@ try {
     }
     $instructions = Join-Path $stage 'README.txt'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.txt') -Destination $instructions
+    $notice = Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.txt'
+    & (Join-Path $PSScriptRoot 'generate-notices.ps1') -Check
+    Copy-Item -LiteralPath $notice -Destination (Join-Path $stage 'THIRD_PARTY_NOTICES.txt')
     $zip = Join-Path $temp 'package.zip'
-    Compress-Archive -LiteralPath @($exe, $instructions) -DestinationPath $zip
+    Compress-Archive -LiteralPath @($exe, $instructions, (Join-Path $stage 'THIRD_PARTY_NOTICES.txt')) -DestinationPath $zip
     # File.Move refuses to replace an existing archive, including one created
     # concurrently after the initial check.
     [IO.File]::Move($zip, $archive)
