@@ -106,6 +106,14 @@ Tasks are ordered by dependency. Each implementation task should include focused
   was not found. A macOS SDK and native toolchain are still required, so 5.2
   stays open. See
   [macOS feasibility](MACOS_FEASIBILITY.md).
+
+  Review corrections retain the paste grace period after cancellation and
+  resolve Command-V using the active keyboard layout, rejecting unknown or
+  ambiguous mappings. Portable regression tests cover these decisions and
+  layout changes before posting. Windows/amd64 Go tests, build, and the Darwin
+  non-cgo fallback build passed. The native cross-build still fails because
+  `clang` is unavailable. Native compilation and layout behavior remain
+  unverified, and 5.2 remains open.
 - [ ] 5.3 Verify app bundle identity, signing/notarization path, startup behavior, and installation UX.
 - [ ] 5.4 Run platform acceptance criteria and document permission/target-app limits before declaring support.
 

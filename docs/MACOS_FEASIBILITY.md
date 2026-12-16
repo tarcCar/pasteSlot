@@ -89,7 +89,11 @@ shortcuts. A successful registration does not establish that the chord is free.
 The adapter snapshots only stable empty or single plain-text pasteboards.
 It restores only while the recorded change count still matches. Checking the
 count and writing are not atomic, and a target can read after the bounded
-restoration delay. Posted paste events cannot prove delivery, so the result
+restoration delay. The delay remains in effect after cancellation once input
+has been posted. Paste resolves the Command-V key from the current keyboard
+layout and refuses an unavailable or ambiguous mapping. It checks the mapping
+again before posting. Layout behavior still requires native testing.
+Posted paste events cannot prove delivery, so the result
 reports ambiguous delivery. Selected-text capture fails before issuing a copy
 because the pasteboard cannot verify the writer. Replacement consent does not
 change that limitation.

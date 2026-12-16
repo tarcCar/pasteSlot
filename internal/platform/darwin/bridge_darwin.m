@@ -281,20 +281,55 @@ int ps_write_board(int64_t expected, const char *bytes, size_t length, int prese
     return result;
 }
 
-int ps_post_paste(ps_process p, int64_t count) {
+// Translate with Command held, including layouts that switch to QWERTY only
+// for Command shortcuts. The input source owns the layout data until release.
+static int commandCharacters(uint16_t *characters) {
+    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    if (!source) return 0;
+    CFDataRef data = (CFDataRef)TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+    if (!data || CFDataGetLength(data) < (CFIndex)sizeof(UCKeyboardLayout)) {
+        CFRelease(source);
+        return 0;
+    }
+    const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(data);
+    for (UInt16 key = 0; key < 128; ++key) {
+        UInt32 dead = 0;
+        UniChar chars[4] = {0};
+        UniCharCount length = 0;
+        OSStatus status = UCKeyTranslate(layout, key, kUCKeyActionDown, cmdKey >> 8,
+            LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask, &dead, 4, &length, chars);
+        characters[key] = status == noErr && length == 1 && dead == 0 ? chars[0] : 0;
+    }
+    CFRelease(source);
+    return 1;
+}
+
+int ps_command_characters(uint16_t *characters) {
+    if (!characters) return 0;
+    __block int result = 0;
+    onMain(^{ result = commandCharacters(characters); });
+    return result;
+}
+
+int ps_post_paste(ps_process p, int64_t count, uint16_t key) {
     __block int result = 0;
     onMain(^{
         ps_process front = frontProcess();
         if (front.pid != p.pid || front.launch != p.launch ||
             [[NSPasteboard generalPasteboard] changeCount] != count) return;
+        // Recheck the layout immediately before posting in case it changed
+        // while the target was activated or the pasteboard was written.
+        uint16_t characters[128];
+        if (key >= 128 || !commandCharacters(characters) ||
+            (characters[key] != 'v' && characters[key] != 'V')) return;
         CGEventFlags modifiers = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
         if (modifiers & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl |
                          kCGEventFlagMaskAlternate | kCGEventFlagMaskShift)) return;
         if (@available(macOS 10.15, *)) {
             if (!CGPreflightPostEventAccess()) return;
         } else return;
-        CGEventRef down = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, true);
-        CGEventRef up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, false);
+        CGEventRef down = CGEventCreateKeyboardEvent(NULL, key, true);
+        CGEventRef up = CGEventCreateKeyboardEvent(NULL, key, false);
         if (down && up) {
             CGEventSetFlags(down, kCGEventFlagMaskCommand);
             CGEventSetFlags(up, kCGEventFlagMaskCommand);

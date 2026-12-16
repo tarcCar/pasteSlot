@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"pasteslot/internal/config"
 	"pasteslot/internal/platform"
@@ -17,6 +18,8 @@ type fakeBackend struct {
 	permission                          Permissions
 	frontProcess                        process
 	focusOK, postOK                     bool
+	layoutOK                            bool
+	key                                 uint16
 	board                               snapshot
 	readErr                             error
 	writeErr                            error
@@ -28,7 +31,7 @@ type fakeBackend struct {
 
 func newFakeAdapter() (*Adapter, *fakeBackend) {
 	p := process{pid: 42, launch: 10}
-	f := &fakeBackend{registered: map[uint32]chord{}, permission: Permissions{true, true}, frontProcess: p, focusOK: true, postOK: true, board: snapshot{"original", true, 5}}
+	f := &fakeBackend{registered: map[uint32]chord{}, permission: Permissions{true, true}, frontProcess: p, focusOK: true, postOK: true, layoutOK: true, key: 9, board: snapshot{"original", true, 5}}
 	a := &Adapter{ops: f, bindings: map[platform.HotkeyAction]chord{}, hotEvents: make(chan platform.HotkeyEvent, 16), targets: map[platform.TargetToken]process{}}
 	return a, f
 }
@@ -91,15 +94,68 @@ func (f *fakeBackend) writeBoard(expected int64, text string, present bool) (int
 	f.writeCount++
 	return expected + 1, nil
 }
-func (f *fakeBackend) postPaste(p process, count int64) bool {
+func (f *fakeBackend) pasteKey() (uint16, bool) {
+	f.calls = append(f.calls, "pasteKey")
+	return f.key, f.layoutOK
+}
+func (f *fakeBackend) postPaste(p process, count int64, key uint16) bool {
 	f.calls = append(f.calls, "post")
-	if !f.postOK || p != f.frontProcess || count != f.board.count {
+	if !f.postOK || !f.layoutOK || key != f.key || p != f.frontProcess || count != f.board.count {
 		return false
 	}
 	if f.afterPost != nil {
 		f.afterPost()
 	}
 	return true
+}
+
+func TestPasteKeyForLayout(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		codes map[int]uint16
+		key   uint16
+		ok    bool
+	}{
+		{"QWERTY", map[int]uint16{9: 'v'}, 9, true},
+		{"Dvorak", map[int]uint16{47: 'v'}, 47, true},
+		{"Dvorak QWERTY Command", map[int]uint16{9: 'v'}, 9, true},
+		{"no mapping", nil, 0, false},
+		{"ambiguous", map[int]uint16{9: 'v', 47: 'V'}, 0, false},
+		{"zero key code", map[int]uint16{0: 'v'}, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var chars [128]uint16
+			for code, char := range tc.codes {
+				chars[code] = char
+			}
+			key, ok := pasteKeyForLayout(chars)
+			if key != tc.key || ok != tc.ok {
+				t.Fatalf("key=%d ok=%v", key, ok)
+			}
+		})
+	}
+}
+
+func TestPasteRejectsUnknownOrChangedLayout(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		a, f := newFakeAdapter()
+		token, _ := a.Capture(nil)
+		if changed {
+			f.afterWrite = func() { f.key = 47 }
+		} else {
+			f.layoutOK = false
+		}
+		r, err := a.PasteText(nil, token, "private text")
+		if err == nil || r.TextDeliveryAmbiguous || f.board.text != "original" {
+			t.Fatalf("changed=%v result=%+v error=%v", changed, r, err)
+		}
+		if !changed && f.writeCount != 0 {
+			t.Fatal("unresolved layout mutated clipboard")
+		}
+		if changed && !r.ClipboardRestored {
+			t.Fatal("clipboard not restored")
+		}
+	}
 }
 func (f *fakeBackend) close() { f.calls = append(f.calls, "close"); f.closed = true }
 
@@ -299,6 +355,30 @@ func TestCancellationAfterWriteRestores(t *testing.T) {
 	r, err := a.PasteText(ctx, token, "private text")
 	if !errors.Is(err, platform.ErrCancelled) || !r.ClipboardRestored || r.TextDeliveryAmbiguous || f.board.text != "original" {
 		t.Fatalf("result=%+v error=%v", r, err)
+	}
+}
+
+func TestCancellationAfterPostingKeepsPasteboardForGracePeriod(t *testing.T) {
+	a, f := newFakeAdapter()
+	token, _ := a.Capture(nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var posted, restored time.Time
+	f.afterPost = func() {
+		posted = time.Now()
+		cancel()
+	}
+	f.afterWrite = func() {
+		if !posted.IsZero() {
+			restored = time.Now()
+		}
+	}
+	r, err := a.PasteText(ctx, token, "private text")
+	if !errors.Is(err, platform.ErrCancelled) || !r.TextDeliveryAmbiguous || !r.ClipboardRestored || f.board.text != "original" {
+		t.Fatalf("result=%+v error=%v", r, err)
+	}
+	if posted.IsZero() || restored.IsZero() || restored.Sub(posted) < 200*time.Millisecond {
+		t.Fatal("clipboard restored before the paste grace period")
 	}
 }
 
