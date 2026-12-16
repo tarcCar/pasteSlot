@@ -8,12 +8,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	contract "pasteslot/internal/platform"
 )
 
 type fakeTrayOperations struct {
 	calls        []string
 	failAt       string
-	dispatch     func(TrayAction)
+	dispatch     func(contract.TrayAction)
 	waitForClose bool
 	closeSignal  chan struct{}
 	closeOnce    sync.Once
@@ -27,7 +29,7 @@ func (f *fakeTrayOperations) call(name string) error {
 	return nil
 }
 func (f *fakeTrayOperations) createWindow() error { return f.call("create-window") }
-func (f *fakeTrayOperations) createMenu(dispatch func(TrayAction)) error {
+func (f *fakeTrayOperations) createMenu(dispatch func(contract.TrayAction)) error {
 	f.dispatch = dispatch
 	return f.call("create-menu")
 }
@@ -36,7 +38,8 @@ func (f *fakeTrayOperations) run() error {
 	if err := f.call("run"); err != nil {
 		return err
 	}
-	dispatchTrayCommand(menuSample, f.dispatch)
+	dispatchTrayCommand(menuSettings, f.dispatch)
+	dispatchTrayCommand(menuPaste, f.dispatch)
 	dispatchTrayCommand(menuQuit, f.dispatch)
 	if f.waitForClose {
 		<-f.closeSignal
@@ -74,7 +77,7 @@ func TestTrayLifecycleStartupFailuresCleanAcquiredResources(t *testing.T) {
 				if err == nil {
 					t.Error("startup failure reported as success")
 				}
-			}, func(TrayAction) {})
+			}, func(contract.TrayAction) {})
 			if err == nil {
 				t.Fatal("expected startup failure")
 			}
@@ -91,15 +94,15 @@ func TestTrayLifecycleStartupFailuresCleanAcquiredResources(t *testing.T) {
 func TestTrayLifecycleRoutesEventsAndCleansInOrder(t *testing.T) {
 	ops := &fakeTrayOperations{}
 	var readyErr error
-	var events []TrayAction
-	err := runTrayLifecycle(ops, func(err error) { readyErr = err }, func(a TrayAction) { events = append(events, a) })
+	var events []contract.TrayAction
+	err := runTrayLifecycle(ops, func(err error) { readyErr = err }, func(a contract.TrayAction) { events = append(events, a) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if readyErr != nil {
 		t.Fatalf("ready error: %v", readyErr)
 	}
-	wantEvents := []TrayAction{TraySampleAction, TrayQuitAction}
+	wantEvents := []contract.TrayAction{contract.TrayOpenSettings, contract.TrayOpenPaste, contract.TrayQuit}
 	if !reflect.DeepEqual(events, wantEvents) {
 		t.Fatalf("events = %v, want %v", events, wantEvents)
 	}
@@ -115,9 +118,9 @@ func TestTrayStartFakeRoutesQuitAndRepeatedCloseCleansOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []TrayAction{TraySampleAction, TrayQuitAction} {
-		if got := <-tray.Events(); got != want {
-			t.Fatalf("event = %d, want %d", got, want)
+	for _, want := range []contract.TrayAction{contract.TrayOpenSettings, contract.TrayOpenPaste, contract.TrayQuit} {
+		if got := (<-tray.Events()).Action; got != want {
+			t.Fatalf("event = %q, want %q", got, want)
 		}
 	}
 	if err := tray.Close(); err != nil {

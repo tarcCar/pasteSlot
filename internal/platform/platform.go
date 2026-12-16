@@ -18,40 +18,69 @@ const (
 	CapabilityForeground Capability = "foreground"
 	CapabilityCapture    Capability = "capture"
 	CapabilityPaste      Capability = "paste"
+	CapabilityStartup    Capability = "startup"
 )
 
 // FailureKind classifies a capability failure without exposing native or user
 // data. Callers can inspect the kind instead of parsing Error text.
 type FailureKind string
 
+// FailureStage is a content-free step name for a platform operation failure.
+// It is intended for acceptance diagnostics and never carries user data.
+type FailureStage string
+
 const (
-	FailureUnsupported        FailureKind = "unsupported"
-	FailurePermissionRequired FailureKind = "permission_required"
-	FailurePermissionDenied   FailureKind = "permission_denied"
-	FailureConflict           FailureKind = "conflict"
-	FailureCancelled          FailureKind = "cancelled"
-	FailureTimeout            FailureKind = "timeout"
-	FailureStale              FailureKind = "stale"
-	FailureFailed             FailureKind = "failed"
+	FailureUnsupported             FailureKind = "unsupported"
+	FailurePermissionRequired      FailureKind = "permission_required"
+	FailurePermissionDenied        FailureKind = "permission_denied"
+	FailureConflict                FailureKind = "conflict"
+	FailureCancelled               FailureKind = "cancelled"
+	FailureTimeout                 FailureKind = "timeout"
+	FailureStale                   FailureKind = "stale"
+	FailureClipboardNotPreservable FailureKind = "clipboard_not_preservable"
+	FailureClipboardOwnerMismatch  FailureKind = "clipboard_owner_mismatch"
+	FailureFailed                  FailureKind = "failed"
+)
+
+const (
+	FailureStageClipboardListener FailureStage = "clipboard_listener"
+	FailureStageClipboardSnapshot FailureStage = "clipboard_snapshot"
+	FailureStageClipboardSequence FailureStage = "clipboard_sequence"
+	FailureStageTargetResolution  FailureStage = "target_resolution"
+	FailureStageShortcutRelease   FailureStage = "shortcut_release"
+	FailureStageForegroundCheck   FailureStage = "foreground_check"
+	FailureStageCopyInput         FailureStage = "copy_input"
+	FailureStageClipboardWait     FailureStage = "clipboard_wait"
+	FailureStageClipboardOwner    FailureStage = "clipboard_owner"
+	FailureStageClipboardOpen     FailureStage = "clipboard_open"
+	FailureStageClipboardRead     FailureStage = "clipboard_read"
+	FailureStageClipboardRestore  FailureStage = "clipboard_restore"
+	FailureStageNoSelection       FailureStage = "no_selection"
 )
 
 var (
-	ErrUnsupported        = errors.New("platform: unsupported capability")
-	ErrPermissionRequired = errors.New("platform: permission required")
-	ErrPermissionDenied   = errors.New("platform: permission denied")
-	ErrConflict           = errors.New("platform: capability conflict")
-	ErrCancelled          = errors.New("platform: operation cancelled")
-	ErrTimeout            = errors.New("platform: operation timed out")
-	ErrStale              = errors.New("platform: result was stale")
-	ErrFailed             = errors.New("platform: operation failed")
+	ErrUnsupported             = errors.New("platform: unsupported capability")
+	ErrPermissionRequired      = errors.New("platform: permission required")
+	ErrPermissionDenied        = errors.New("platform: permission denied")
+	ErrConflict                = errors.New("platform: capability conflict")
+	ErrCancelled               = errors.New("platform: operation cancelled")
+	ErrTimeout                 = errors.New("platform: operation timed out")
+	ErrStale                   = errors.New("platform: result was stale")
+	ErrClipboardNotPreservable = errors.New("platform: clipboard cannot be safely preserved")
+	ErrClipboardOwnerMismatch  = errors.New("platform: clipboard data did not come from the selected target")
+	ErrFailed                  = errors.New("platform: operation failed")
+	ErrStartupFailed           = errors.New("platform: startup registration failed")
 )
 
 // Failure is a content-free, machine-classifiable capability error.
 // Operation should be a fixed operation name, never user text.
 type Failure struct {
-	Capability Capability
-	Operation  string
-	Kind       FailureKind
+	Capability              Capability
+	Operation               string
+	Kind                    FailureKind
+	Stage                   FailureStage
+	TargetProcessID         uint32
+	ClipboardOwnerProcessID uint32
 }
 
 func (f *Failure) Error() string {
@@ -87,6 +116,10 @@ func sentinelFor(kind FailureKind) error {
 		return ErrTimeout
 	case FailureStale:
 		return ErrStale
+	case FailureClipboardNotPreservable:
+		return ErrClipboardNotPreservable
+	case FailureClipboardOwnerMismatch:
+		return ErrClipboardOwnerMismatch
 	default:
 		return ErrFailed
 	}
@@ -145,6 +178,29 @@ type Tray interface {
 	Close() error
 }
 
+// StartupState describes the observed per-user startup registration. Enabled
+// is true only when the entry targets this executable. Registered distinguishes
+// a missing entry from one that points at a different (possibly stale) path.
+type StartupState struct {
+	Enabled    bool
+	Registered bool
+}
+
+// StartupChange is an applied and verified startup registration change. The
+// adapter keeps its rollback snapshot opaque and restores it only if the current
+// value still matches the change it made.
+type StartupChange interface {
+	State() StartupState
+	Rollback(context.Context) error
+}
+
+// Startup reads, changes, and restores the platform's per-user logon
+// registration. State is observed from the OS, not inferred from config.
+type Startup interface {
+	State(context.Context) (StartupState, error)
+	SetEnabled(context.Context, bool) (StartupChange, error)
+}
+
 // Foreground captures and restores the user's foreground target where the
 // operating system permits it.
 type Foreground interface {
@@ -153,23 +209,34 @@ type Foreground interface {
 }
 
 // CaptureResult contains text only after the adapter has verified a fresh
-// explicit copy result. Errors must return a zero result, never stale text.
+// explicit copy result. On error Text remains empty; ClipboardMayHaveChanged
+// may report that a copy or partial input altered the clipboard.
 type CaptureResult struct {
-	Text              string
-	ClipboardRestored bool
+	Text                    string
+	ClipboardRestored       bool
+	ClipboardMayHaveChanged bool
+}
+
+// CaptureOptions are scoped to one explicit save operation. Clipboard
+// replacement consent is never persisted as a preference.
+type CaptureOptions struct {
+	AllowClipboardReplacement bool
 }
 
 // TextCapture performs one explicit copy request for a previously captured
-// target. It must not watch or poll the clipboard in the background.
+// target. It must not watch or poll the clipboard in the background. On error,
+// implementations must not expose clipboard text and may return change status.
 type TextCapture interface {
-	CaptureSelectedText(context.Context, TargetToken) (CaptureResult, error)
+	CaptureSelectedText(context.Context, TargetToken, CaptureOptions) (CaptureResult, error)
 }
 
-// PasteResult separates successful text delivery from clipboard restoration.
-// A true TextDelivered with false ClipboardRestored is a partial success.
+// PasteResult separates text delivery from clipboard restoration. If an input
+// sequence may have delivered text but the adapter cannot prove it did,
+// TextDeliveryAmbiguous is true and TextDelivered remains false.
 type PasteResult struct {
-	TextDelivered     bool
-	ClipboardRestored bool
+	TextDelivered         bool
+	TextDeliveryAmbiguous bool
+	ClipboardRestored     bool
 }
 
 // TextPaster pastes text into a captured target and reports delivery and

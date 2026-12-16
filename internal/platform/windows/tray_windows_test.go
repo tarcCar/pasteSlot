@@ -2,7 +2,11 @@
 
 package windows
 
-import "testing"
+import (
+	"testing"
+
+	contract "pasteslot/internal/platform"
+)
 
 func TestIsTrayMenuEvent(t *testing.T) {
 	for _, event := range []uint32{wmRButtonUp, wmContextMenu, wmLButtonUp, wmLButtonDbl, wmSelect, wmKeySelect} {
@@ -20,16 +24,18 @@ func TestIsTrayMenuEvent(t *testing.T) {
 func TestTrayActionForCommand(t *testing.T) {
 	tests := []struct {
 		command uintptr
-		want    TrayAction
+		want    contract.TrayAction
 	}{
-		{menuSample, TraySampleAction},
-		{menuQuit, TrayQuitAction},
-		{0, 0},
-		{9999, 0},
+		{menuSettings, contract.TrayOpenSettings},
+		{menuPaste, contract.TrayOpenPaste},
+		{menuStartup, contract.TrayToggleStartup},
+		{menuQuit, contract.TrayQuit},
+		{0, ""},
+		{9999, ""},
 	}
 	for _, test := range tests {
 		if got := trayActionForCommand(test.command); got != test.want {
-			t.Errorf("trayActionForCommand(%d) = %d, want %d", test.command, got, test.want)
+			t.Errorf("trayActionForCommand(%d) = %q, want %q", test.command, got, test.want)
 		}
 	}
 }

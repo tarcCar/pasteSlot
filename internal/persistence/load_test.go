@@ -85,6 +85,40 @@ func TestLoadConfigInvalidFilePreservesSourceAndCurrentConfig(t *testing.T) {
 	}
 }
 
+func TestReloadConfigUnsupportedQuickKeyPreservesSourceAndCurrentConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	invalid := config.Defaults()
+	invalid.Slots[0].QuickKey = "F1"
+	invalid.Slots[0].Text = "private slot text"
+	original, err := json.Marshal(invalid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	current := config.Defaults()
+	current.Slots[0].Text = "last valid value"
+
+	firstRun, err := ReloadConfig(path, &current)
+	if err == nil || firstRun || !strings.Contains(err.Error(), "invalid quick key") {
+		t.Fatalf("ReloadConfig() = (%t, %v), want invalid-quick-key error", firstRun, err)
+	}
+	if strings.Contains(err.Error(), "private slot text") {
+		t.Fatalf("reload error includes slot text: %v", err)
+	}
+	if current.Slots[0].Text != "last valid value" {
+		t.Fatalf("failed reload changed active config: %q", current.Slots[0].Text)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after, original) {
+		t.Fatal("failed reload modified invalid source bytes")
+	}
+}
+
 func TestLoadConfigReadFailureIsNotFirstRun(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "invalid\x00path")
 	if _, firstRun, err := LoadConfig(path); err == nil || firstRun {

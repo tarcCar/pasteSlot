@@ -20,26 +20,30 @@ const (
 type Phase string
 
 const (
-	PhaseIdle              Phase = "idle"
-	PhaseCaptureStarting   Phase = "capture_starting"
-	PhaseCapturing         Phase = "capturing"
-	PhaseSelecting         Phase = "selecting"
-	PhaseConfirmingReplace Phase = "confirming_replace"
-	PhaseOperating         Phase = "operating"
+	PhaseIdle                Phase = "idle"
+	PhaseCaptureStarting     Phase = "capture_starting"
+	PhaseCapturing           Phase = "capturing"
+	PhaseConfirmingClipboard Phase = "confirming_clipboard_replacement"
+	PhaseSelecting           Phase = "selecting"
+	PhaseConfirmingReplace   Phase = "confirming_replace"
+	PhaseOperating           Phase = "operating"
 )
 
 // StatusCode is a content-free status suitable for UI display and diagnostics.
 type StatusCode string
 
 const (
-	StatusNone              StatusCode = ""
-	StatusReady             StatusCode = "ready"
-	StatusCaptureFailed     StatusCode = "capture_failed"
-	StatusSlotUnavailable   StatusCode = "slot_unavailable"
-	StatusOverwriteRequired StatusCode = "overwrite_required"
-	StatusCancelled         StatusCode = "cancelled"
-	StatusOperationFailed   StatusCode = "operation_failed"
-	StatusCompleted         StatusCode = "completed"
+	StatusNone                           StatusCode = ""
+	StatusReady                          StatusCode = "ready"
+	StatusCaptureFailed                  StatusCode = "capture_failed"
+	StatusClipboardConsentRequired       StatusCode = "clipboard_consent_required"
+	StatusClipboardNotRestored           StatusCode = "clipboard_not_restored"
+	StatusCaptureMayHaveChangedClipboard StatusCode = "capture_may_have_changed_clipboard"
+	StatusSlotUnavailable                StatusCode = "slot_unavailable"
+	StatusOverwriteRequired              StatusCode = "overwrite_required"
+	StatusCancelled                      StatusCode = "cancelled"
+	StatusOperationFailed                StatusCode = "operation_failed"
+	StatusCompleted                      StatusCode = "completed"
 )
 
 // Status contains no slot or clipboard text.
@@ -73,15 +77,34 @@ type BeginCapture struct{}
 
 func (BeginCapture) isAction() {}
 
-// CaptureSucceeded carries text produced by the explicit copy operation.
-type CaptureSucceeded struct{ Text string }
+// CaptureSucceeded carries text produced by the explicitly requested copy.
+type CaptureSucceeded struct {
+	ID                OperationID
+	Text              string
+	ClipboardRestored bool
+}
 
 func (CaptureSucceeded) isAction() {}
 
 // CaptureFailed reports a failed or stale explicit copy operation.
-type CaptureFailed struct{}
+type CaptureFailed struct {
+	ID                      OperationID
+	ClipboardMayHaveChanged bool
+}
 
 func (CaptureFailed) isAction() {}
+
+// CaptureNeedsClipboardConsent reports that capture stopped before requesting
+// copy because the existing clipboard could not be preserved safely.
+type CaptureNeedsClipboardConsent struct{ ID OperationID }
+
+func (CaptureNeedsClipboardConsent) isAction() {}
+
+// ContinueWithoutClipboardRestore records one-time consent for a fresh copy
+// that may replace the current clipboard.
+type ContinueWithoutClipboardRestore struct{}
+
+func (ContinueWithoutClipboardRestore) isAction() {}
 
 // SelectSlot selects a slot in the active popup.
 type SelectSlot struct{ SlotID string }
@@ -113,18 +136,20 @@ func (OperationCompleted) isAction() {}
 type EffectKind string
 
 const (
-	EffectPaste EffectKind = "paste"
-	EffectSave  EffectKind = "save"
+	EffectPaste   EffectKind = "paste"
+	EffectSave    EffectKind = "save"
+	EffectCapture EffectKind = "capture"
 )
 
 // Effect is a request for the application runner. Text is intentionally
 // available only to the operation owner and must never be logged.
 type Effect struct {
-	ID        OperationID
-	Kind      EffectKind
-	SlotID    string
-	Text      string
-	Candidate *config.Config
+	ID                        OperationID
+	Kind                      EffectKind
+	SlotID                    string
+	Text                      string
+	Candidate                 *config.Config
+	AllowClipboardReplacement bool
 }
 
 // Transition is the result of one action. Err values are fixed, content-free
@@ -194,22 +219,47 @@ func (c *Coordinator) Dispatch(action Action) Transition {
 			err = ErrInvalidAction
 		} else {
 			next.Phase = PhaseCapturing
+			effect = c.newEffect(Effect{Kind: EffectCapture})
 		}
 	case CaptureSucceeded:
-		if next.Mode != ModeSave || next.Phase != PhaseCapturing {
+		if next.Mode != ModeSave || next.Phase != PhaseCapturing || a.ID == 0 || a.ID != c.activeOperationID || a.Text == "" {
 			err = ErrInvalidAction
 			break
 		}
+		c.activeOperationID = 0
 		next.CapturedText = a.Text
 		next.PopupOpen, next.Phase = true, PhaseSelecting
 		next.Status = Status{Code: StatusReady}
-	case CaptureFailed:
-		if next.Mode != ModeSave || next.Phase != PhaseCapturing {
+		if !a.ClipboardRestored {
+			next.Status = Status{Code: StatusClipboardNotRestored}
+		}
+	case CaptureNeedsClipboardConsent:
+		if next.Mode != ModeSave || next.Phase != PhaseCapturing || a.ID == 0 || a.ID != c.activeOperationID {
 			err = ErrInvalidAction
 			break
 		}
+		c.activeOperationID = 0
+		next.Phase = PhaseConfirmingClipboard
+		next.Status = Status{Code: StatusClipboardConsentRequired}
+	case ContinueWithoutClipboardRestore:
+		if next.Mode != ModeSave || next.Phase != PhaseConfirmingClipboard {
+			err = ErrInvalidAction
+			break
+		}
+		next.Phase = PhaseCapturing
+		effect = c.newEffect(Effect{Kind: EffectCapture, AllowClipboardReplacement: true})
+	case CaptureFailed:
+		if next.Mode != ModeSave || next.Phase != PhaseCapturing || a.ID == 0 || a.ID != c.activeOperationID {
+			err = ErrInvalidAction
+			break
+		}
+		c.activeOperationID = 0
 		c.pendingSave = nil
-		next = closedState(next.Config, StatusCaptureFailed)
+		status := StatusCaptureFailed
+		if a.ClipboardMayHaveChanged {
+			status = StatusCaptureMayHaveChangedClipboard
+		}
+		next = closedState(next.Config, status)
 	case SelectSlot:
 		if !next.PopupOpen || next.Phase != PhaseSelecting {
 			err = ErrInvalidAction
@@ -272,6 +322,7 @@ func (c *Coordinator) Dispatch(action Action) Transition {
 			break
 		}
 		c.pendingSave = nil
+		c.activeOperationID = 0
 		next = closedState(next.Config, StatusCancelled)
 	case OperationCompleted:
 		if next.Phase != PhaseOperating || a.ID == 0 || a.ID != c.activeOperationID {

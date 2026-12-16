@@ -69,18 +69,20 @@ This package currently supplies the model and defaults. Config path resolution, 
 ```go
 type Hotkeys interface { Register(context.Context, ShortcutBinding) error; Events() <-chan HotkeyEvent; Close() error }
 type Tray interface { Start(context.Context, []TrayAction) (<-chan TrayEvent, error); Close() error }
+type Startup interface { State(context.Context) (StartupState, error); SetEnabled(context.Context, bool) (StartupChange, error) }
 type Foreground interface { Capture(context.Context) (TargetToken, error); Restore(context.Context, TargetToken) error }
-type TextCapture interface { CaptureSelectedText(context.Context, TargetToken) (CaptureResult, error) }
+type TextCapture interface { CaptureSelectedText(context.Context, TargetToken, CaptureOptions) (CaptureResult, error) }
 type TextPaster interface { PasteText(context.Context, TargetToken, string) (PasteResult, error) }
 ```
 
 These contracts are in `internal/platform/platform.go`; they are not a GOUI API or a claim that any adapter is implemented. In particular:
 
-- Shortcut registration outcome is separate from later shortcut events. `platform.Failure` provides typed unsupported, permission-required/denied, conflict, cancellation, timeout, stale, and generic failure categories inspectable with `errors.Is`; its diagnostic string does not include supplied operation strings or text.
-- Tray, foreground capture/restoration, explicit text capture, and paste are separate capabilities. Startup integration is deferred until an application use case establishes its contract.
+- Shortcut registration outcome is separate from later shortcut events. `platform.Failure` provides typed unsupported, permission-required/denied, conflict, cancellation, timeout, stale, clipboard-not-preservable, clipboard-owner-mismatch, and generic failure categories inspectable with `errors.Is`; its diagnostic string does not include supplied operation strings or text.
+- Tray, startup, foreground capture/restoration, explicit text capture, and paste are separate capabilities. Startup state is queried from the operating system and is never inferred from the JSON preference. A returned startup change retains an opaque rollback snapshot so a later config-write failure can restore the prior OS value without exposing its command to shared code.
 - Clipboard snapshot/restore semantics must account for ownership and delayed reads. Avoid guaranteeing restoration until tested.
 - `TargetToken` is opaque to shared workflow code; the OS adapter owns its mapping and lifetime.
-- `TextCapture` returns a `CaptureResult` only for a fresh explicit copy; on error, implementations return a zero result and do not expose stale clipboard text. Freshness evidence and clipboard restoration limitations remain adapter-specific.
+- `TextCapture` exposes non-empty `CaptureResult.Text` only for a fresh explicit copy. On error it never exposes clipboard text, but may report that copy input could have changed the clipboard. Freshness evidence and clipboard restoration limitations remain adapter-specific.
+- `CaptureOptions.AllowClipboardReplacement` is one-operation consent, never a persisted preference. When false, unsupported clipboard formats fail before copy injection. When true, adapters still verify a fresh sequence and target-process owner, skip restoration, and return `ClipboardRestored: false` on success.
 - `PasteResult` reports text delivery and clipboard restoration separately so partial completion is visible. The adapter coordinates clipboard writes, focus, timing, and paste simulation.
 - Capabilities should expose unsupported operation explicitly for platforms where OS policy prevents it.
 
@@ -99,16 +101,19 @@ Prefer context cancellation, bounded waits, and explicit errors. Do not block th
 ### Save selected text
 
 1. Adapter emits save-hotkey event and captures target token.
-2. Coordinator asks adapter to request a copy; it waits for a bounded, fresh clipboard result.
-3. On success, coordinator opens the same popup in save mode with captured text held in transient memory.
-4. Selection updates the slot and persists the new config. Cancel drops transient text and changes nothing.
-5. Never log the transient text.
+2. Coordinator requests a copy and waits for a bounded, fresh clipboard result. If safe preservation preflight fails because unsupported formats are present, it requests per-operation user consent before any copy injection.
+3. Cancel ends the workflow without copy or config mutation. Continue retries against the same valid foreground target, requires a fresh target-owned clipboard result, and reports that the prior clipboard was not restored.
+4. On success, coordinator opens the same popup in save mode with captured text held in transient memory.
+5. Selection updates the slot and persists the new config only after the write succeeds. Cancel drops transient text and changes nothing.
+6. Never log the transient text.
+
+The Windows adapter checks every format in the prior clipboard before offering preservation. Once it verifies a fresh copy from the target process, it reads the Unicode text representation even when the target also publishes other formats. Restoration still depends on the recorded sequence and owner.
 
 ## 8. JSON persistence
 
 - Resolve the platform-specific user config directory using documented OS conventions; filenames and permissions are adapter/path concerns.
 - Load with a strict schema/version check. Migrate known older versions explicitly; reject unknown future versions safely.
-- Validate unique slot IDs, unique non-empty quick keys, and non-conflicting shortcuts before activating a config.
+- Validate unique slot IDs, unique one-character ASCII alphanumeric quick keys (letters are case-insensitive), and non-conflicting shortcuts before activating a config. Unsupported quick-key values invalidate the config and follow the existing recovery behavior.
 - Version 1 is the initial persisted schema. The shared loader accepts v1 and rejects unsupported versions; no legacy conversion is defined until an earlier persisted format exists. Loading is read-only, and callers replace active config only after the complete candidate validates.
 - `internal/persistence.SaveConfig` validates the complete config, writes it to a restrictive same-directory temporary file, syncs and closes it, then replaces the destination; replacement atomicity follows the platform filesystem semantics. Failures preserve the previous destination and are returned without config text.
 - Saves to the same path are serialized within the process. Cross-process locking is not provided; UI settings reload/edit conflict behavior should be explicit.
@@ -126,7 +131,9 @@ Prefer context cancellation, bounded waits, and explicit errors. Do not block th
 
 ### Windows first
 
-Validate global shortcut registration, tray lifecycle, foreground capture/restore, clipboard write/read, explicit copy, synthesized paste, packaging, and high-DPI behavior. Resource-use characterization is optional. Use the native Windows APIs through a small Go adapter or maintained Go bindings selected during POC. Avoid unsafe calls without lifetime/error handling.
+Validate global shortcut registration, tray lifecycle, foreground capture/restore, clipboard write/read, explicit copy, synthesized paste, startup registration, packaging, and high-DPI behavior. Resource-use characterization is optional. Use the native Windows APIs through a small Go adapter or maintained Go bindings selected during POC. Avoid unsafe calls without lifetime/error handling.
+
+The startup adapter uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` with the current executable path, quotes the command, rejects commands longer than the documented 260-character Run-key limit, and verifies each change by reading the value back. Settings and app status after a tray action describe the registry registration, not proof that Windows will launch PasteSlot at an exact time; Windows may delay Run-key applications. If the registered command targets another executable, surface the mismatch and require an explicit replace or remove action. Do not silently repair it during a read; allow removal even when the current executable path is too long to register.
 
 The Phase 0 save prototype showed that the default shortcut can insert a literal character into the target. The observed failure is consistent with a key timing issue during simulated copy. Task 3.5a owns the fix and the remaining native acceptance checks. Keep the copy request inside the Windows adapter and revalidate foreground focus before injecting input after shortcut key release. Complete these checks before enabling selected-text capture in the Windows MVP.
 
@@ -141,7 +148,8 @@ Start with an explicitly scoped X11 adapter if product requirements allow. Inves
 ## 11. Reliability and privacy
 
 - Single-instance ownership prevents duplicate hotkey registration and tray icons.
-- Startup errors and lost hotkey registrations are visible from settings/tray.
+- Startup registration state and errors are visible from settings/tray; unknown state is not shown as Off.
+- The Windows executable acquires a session-scoped named mutex before initializing configuration or shared OS resources; duplicate launches show a content-free notice and exit. The guard is released after application shutdown and on startup failure.
 - Cancellation never mutates slot data.
 - Paste operations are serialized; popup repeats cannot launch concurrent clipboard writes.
 - No background clipboard listener, telemetry, network request, or sensitive-content logging.

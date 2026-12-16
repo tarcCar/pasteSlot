@@ -38,11 +38,13 @@ Users keep reusable strings such as email addresses, commands, templates, and pr
 
 Selected-text capture is best-effort: operating systems generally expose clipboard contents, not arbitrary selections. The implementation must validate that the copy action produced a fresh value before offering it for saving.
 
+On Windows, PasteSlot preserves an empty clipboard or a Unicode-text-only clipboard when it can verify ownership and sequence state. If other formats prevent safe preservation, it stops before requesting Ctrl+C and asks for one-time confirmation. Cancel makes no copy request and changes no slot. Continue allows PasteSlot to request a fresh target-owned Unicode copy without restoring the previous clipboard; the UI must state that limitation and must not claim restoration. This consent is per operation and is never saved as a preference. Save remains disabled in the normal build until the integrated Windows acceptance checks pass; the `pasteslot_save_acceptance` build tag is reserved for that acceptance run.
+
 ## 4. Functional requirements
 
 ### Slots and persistence
 
-- Support a documented initial set of ten quick slots (`1`–`9`, `0`), with stable IDs, editable names, text, and configurable quick keys. The data model should not make ten a permanent architectural limit.
+- Support a documented initial set of ten quick slots (`1`–`9`, `0`), with stable IDs, editable names, text, and configurable quick keys. A quick key is exactly one ASCII letter (`A`–`Z`, case-insensitive) or digit (`0`–`9`); other values are invalid configuration and are preserved for recovery by the existing invalid-file behavior. The data model should not make ten a permanent architectural limit.
 - Version 1 uses a top-level `version`, `slots`, `shortcuts`, and `settings` object. Each slot has `id`, `name`, `text`, and `quick_key`; shortcut chords have portable `modifiers` and symbolic `key` fields. Modifier names are lowercase and ordered `ctrl`, `alt`, `shift`, `meta`; they are not OS key codes.
 - First-run defaults are ten empty slots named `Slot 1` through `Slot 10`, with stable IDs `slot-1` through `slot-10` and quick keys `1` through `9`, then `0`. The paste and save shortcuts default to Ctrl+Shift+V and Ctrl+Shift+C. Settings default to overwrite confirmation on, system theme, and start on login off. Theme values are `system`, `light`, or `dark`; a saved preference does not imply that every platform can apply it.
 - Persist slots and settings locally in one versioned JSON configuration file. Use atomic replacement (temporary file, flush/close, rename where supported) to reduce corruption risk.
@@ -84,6 +86,7 @@ The following abbreviated JSON shows the version 1 field names and the first def
 - Tray menu provides Open Settings, show/hide or open popup as appropriate, Start on Login toggle where supported, and Quit.
 - Settings permit editing slot name/text/key, shortcuts, overwrite confirmation, theme where supported, and startup behavior where supported.
 - Tray and settings actions must reflect actual platform capability; unsupported actions are disabled with an explanation.
+- On Windows, Start on Login manages a product-owned value in the current user's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` key. Settings and app status shown after a tray action are based on the value read from Windows, not only the JSON preference. Windows may delay starting Run-key applications after sign-in; registration does not guarantee an exact launch time. If the executable is moved or the registered command points elsewhere, surface that mismatch and require an explicit repair or removal.
 
 ### Privacy and security
 
@@ -148,6 +151,7 @@ Build a disposable Windows prototype using a pinned GOUI release and minimal nat
 - Paste popup offers click and keyboard selection; cancel causes no clipboard or target-app changes.
 - Successful paste reaches the prior target in the tested supported cases; clipboard preservation behavior is verified and documented.
 - Save popup only writes text freshly captured by the explicit save flow; cancel and failed capture leave slots unchanged.
+- Unsupported Windows clipboard formats cause a pre-copy confirmation; declining leaves the clipboard and slots unchanged, while continuing requires fresh target ownership and reports that clipboard restoration was skipped.
 - Overwrite preference is honored.
 - Tray can open settings and quit cleanly; startup toggle matches the OS capability and actual state.
 - Invalid JSON does not replace active valid state or get silently overwritten.

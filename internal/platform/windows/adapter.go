@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"runtime"
@@ -12,6 +13,7 @@ import (
 	"unsafe"
 
 	winapi "golang.org/x/sys/windows"
+	"pasteslot/internal/platform"
 )
 
 const (
@@ -31,23 +33,32 @@ var (
 
 // Event is a message delivered by RegisterHotKey and the Windows message loop.
 type Event struct {
-	Action Action
-	Target uintptr
+	Action        Action
+	Target        platform.TargetToken
+	TargetFailure platform.FailureKind
 }
 
-func captureHotkeyTarget(action Action, foreground func() uintptr) Event {
-	return Event{Action: action, Target: foreground()}
+func captureHotkeyTarget(action Action, capture func() (platform.TargetToken, error)) Event {
+	token, err := capture()
+	event := Event{Action: action, Target: token}
+	var failure *platform.Failure
+	if errors.As(err, &failure) {
+		event.TargetFailure = failure.Kind
+	}
+	return event
 }
 
 // Adapter owns global hotkey registrations on a dedicated Windows message thread.
 type Adapter struct {
-	queue    messageQueue
-	native   registrar
-	requests sync.Map
-	nextReq  atomic.Uint64
-	events   chan Event
-	done     chan struct{}
-	ready    chan error
+	queue            messageQueue
+	native           registrar
+	requests         sync.Map
+	nextReq          atomic.Uint64
+	events           chan Event
+	done             chan struct{}
+	ready            chan error
+	foreground       *ForegroundAdapter
+	foregroundWindow func() uintptr
 
 	closeMu  sync.Mutex
 	closeErr error
@@ -56,6 +67,7 @@ type Adapter struct {
 type request struct {
 	action  Action
 	binding Binding
+	remove  bool
 	close   bool
 	result  chan error
 }
@@ -86,12 +98,20 @@ func Start() (*Adapter, error) {
 }
 
 func startAdapter(queue messageQueue, native registrar) (*Adapter, error) {
+	return startAdapterWithForeground(queue, native, NewForegroundAdapter(), func() uintptr {
+		return uintptr(winapi.GetForegroundWindow())
+	})
+}
+
+func startAdapterWithForeground(queue messageQueue, native registrar, foreground *ForegroundAdapter, foregroundWindow func() uintptr) (*Adapter, error) {
 	a := &Adapter{
-		queue:  queue,
-		native: native,
-		events: make(chan Event, 16),
-		done:   make(chan struct{}),
-		ready:  make(chan error, 1),
+		queue:            queue,
+		native:           native,
+		events:           make(chan Event, 16),
+		done:             make(chan struct{}),
+		ready:            make(chan error, 1),
+		foreground:       foreground,
+		foregroundWindow: foregroundWindow,
 	}
 	go a.messageThread()
 	if err := <-a.ready; err != nil {
@@ -107,6 +127,12 @@ func (a *Adapter) Events() <-chan Event { return a.events }
 // Windows reports a conflict, the previously active binding remains registered.
 func (a *Adapter) Rebind(action Action, binding Binding) error {
 	return a.post(request{action: action, binding: binding})
+}
+
+// Remove unregisters the action's current shortcut on its owning message thread.
+// Removing an action that has no active registration is safe and has no effect.
+func (a *Adapter) Remove(action Action) error {
+	return a.post(request{action: action, remove: true})
 }
 
 // Close unregisters active shortcuts on their owning Windows thread. Calls are
@@ -207,7 +233,14 @@ func (a *Adapter) messageThread() {
 		switch msg.message {
 		case wmHotkey:
 			if action, ok := registry.actionForID(int(msg.wParam)); ok {
-				event := captureHotkeyTarget(action, func() uintptr { return uintptr(winapi.GetForegroundWindow()) })
+				hwnd := a.foregroundWindow()
+				captureTarget := func() (platform.TargetToken, error) { return a.foreground.tokenFor(hwnd) }
+				if action == Save {
+					if binding, registered := registry.bindingForAction(Save); registered {
+						captureTarget = func() (platform.TargetToken, error) { return a.foreground.saveTokenFor(hwnd, binding) }
+					}
+				}
+				event := captureHotkeyTarget(action, captureTarget)
 				select {
 				case a.events <- event:
 				default:
@@ -222,7 +255,32 @@ func (a *Adapter) messageThread() {
 	}
 }
 
+// Capture returns a process-local opaque token for the current foreground window.
+func (a *Adapter) Capture(ctx context.Context) (platform.TargetToken, error) {
+	return a.foreground.Capture(ctx)
+}
+
+// Restore focuses a previously captured target when Windows permits it.
+func (a *Adapter) Restore(ctx context.Context, token platform.TargetToken) error {
+	return a.foreground.Restore(ctx, token)
+}
+
+// PasteText pastes into a target token emitted by this adapter's event stream.
+func (a *Adapter) PasteText(ctx context.Context, token platform.TargetToken, text string) (platform.PasteResult, error) {
+	return a.foreground.PasteText(ctx, token, text)
+}
+
+// CaptureSelectedText explicitly requests one copy from a captured target.
+func (a *Adapter) CaptureSelectedText(ctx context.Context, token platform.TargetToken, options platform.CaptureOptions) (platform.CaptureResult, error) {
+	return a.foreground.CaptureSelectedText(ctx, token, options)
+}
+
+var _ platform.Foreground = (*Adapter)(nil)
+var _ platform.TextPaster = (*Adapter)(nil)
+var _ platform.TextCapture = (*Adapter)(nil)
+
 func (a *Adapter) finish() {
+	a.foreground.close()
 	a.failPending(errors.New("Windows shortcut adapter stopped before completing the command"))
 	for {
 		select {
@@ -248,7 +306,11 @@ func (a *Adapter) handleRequest(registry *registry, id uint64) bool {
 		command.result <- err
 		return true
 	}
-	err = registry.rebind(command.action, command.binding)
+	if command.remove {
+		err = registry.remove(command.action)
+	} else {
+		err = registry.rebind(command.action, command.binding)
+	}
 	command.result <- err
 	return false
 }
@@ -315,7 +377,7 @@ func (win32Registrar) RegisterHotKey(id int, binding Binding) error {
 		callErr = winapi.GetLastError()
 	}
 	if errors.Is(callErr, winapi.ERROR_HOTKEY_ALREADY_REGISTERED) {
-		return fmt.Errorf("shortcut is already registered by another application: %w", callErr)
+		return fmt.Errorf("shortcut is already registered by another application: %w", ErrShortcutConflict)
 	}
 	return fmt.Errorf("RegisterHotKey failed: %w", callErr)
 }
