@@ -89,6 +89,23 @@ Tasks are ordered by dependency. Each implementation task should include focused
   task without establishing macOS support. Native verification remains open
   for tasks 5.2–5.4.
 - [ ] 5.2 Implement macOS adapter and permission-state reporting.
+
+  Experimental adapter code in `internal/platform/darwin` provides Carbon
+  hotkeys, an AppKit status item and process-level activation, pasteboard
+  preservation and ambiguous paste reporting. Permission checks distinguish
+  Accessibility trust from input-posting access and requests are explicit.
+  Selected-text capture remains unsupported because pasteboard change counts
+  cannot identify the writer. The product entry point and startup integration
+  are not wired. On Windows/amd64 with Go 1.26.5, `go test -count=1
+  ./internal/platform/darwin ./internal/macosprobe`, `go test -count=1 ./...`,
+  `go build ./...`, `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build
+  ./internal/platform/darwin` and `git diff --check` passed. The last build
+  checks only the unsupported fallback. Native cgo compilation and target-OS
+  acceptance remain unverified. Attempting `GOOS=darwin GOARCH=arm64
+  CGO_ENABLED=1 go build ./internal/platform/darwin` failed because `clang`
+  was not found. A macOS SDK and native toolchain are still required, so 5.2
+  stays open. See
+  [macOS feasibility](MACOS_FEASIBILITY.md).
 - [ ] 5.3 Verify app bundle identity, signing/notarization path, startup behavior, and installation UX.
 - [ ] 5.4 Run platform acceptance criteria and document permission/target-app limits before declaring support.
 

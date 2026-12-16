@@ -38,6 +38,11 @@ Users keep reusable strings such as email addresses, commands, templates, and pr
 
 Selected-text capture is best-effort: operating systems generally expose clipboard contents, not arbitrary selections. The implementation must validate that the copy action produced a fresh value before offering it for saving.
 
+The experimental macOS adapter cannot establish the writer of a pasteboard
+change. It reports selected-text capture as unsupported before issuing a copy,
+including when replacement consent is supplied. macOS product support remains
+subject to native validation and a verified capture strategy.
+
 On Windows, PasteSlot preserves an empty clipboard or a Unicode-text-only clipboard when it can verify ownership and sequence state. If other formats prevent safe preservation, it stops before requesting Ctrl+C and asks for one-time confirmation. Cancel makes no copy request and changes no slot. Continue allows PasteSlot to request a fresh target-owned Unicode copy without restoring the previous clipboard; the UI must state that limitation and must not claim restoration. This consent is per operation and is never saved as a preference. Save remains disabled in the normal build until the integrated Windows acceptance checks pass; the `pasteslot_save_acceptance` build tag is reserved for that acceptance run.
 
 ## 4. Functional requirements

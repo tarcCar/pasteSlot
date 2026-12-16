@@ -141,12 +141,21 @@ The Phase 0 save prototype showed that the default shortcut can insert a literal
 
 Implement a separate adapter after Windows workflow is stable. Verify global shortcut mechanism, status item, paste/copy input permission requirements, app identity/signing, and clipboard restoration. Report and request permissions only when needed.
 
-The isolated [macOS feasibility probe](MACOS_FEASIBILITY.md) explores Carbon
-hotkeys, AppKit status and activation, and Core Graphics input. Its portable
-clipboard policies are tested independently. Pasteboard change counts do not
-identify the source of a copy, so the probe does not save copied text. Native
-build and behavior remain unverified on the Windows host. No production macOS
-adapter or support claim is established.
+The [macOS adapter](../internal/platform/darwin) uses Carbon hotkeys, an AppKit
+status item and process-scoped activation, and Core Graphics input through a
+Darwin cgo bridge. Its caller must run an AppKit main event loop and invoke
+blocking adapter operations from a background goroutine. Close the adapter while
+that loop is still running. The bridge queries Accessibility trust and input
+posting access separately. Permission requests require an explicit user action.
+The startup capability and product entry point remain unimplemented.
+
+The adapter accepts only stable empty or single plain-text pasteboard snapshots.
+It conditionally restores the previous value while the recorded change count
+matches. The check and write are not atomic, and a delayed target may read after
+the restoration delay. Posting an event reports ambiguous delivery. A pasteboard
+change count cannot identify the writer, so selected-text capture fails before
+requesting a copy, even with replacement consent. The [feasibility report](MACOS_FEASIBILITY.md)
+records the remaining native verification. No macOS support is established.
 
 ### Linux
 
