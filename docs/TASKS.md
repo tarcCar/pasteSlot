@@ -88,7 +88,7 @@ Tasks are ordered by dependency. Each implementation task should include focused
   and runtime verification because no Mac is available. This closes the research
   task without establishing macOS support. Native verification remains open
   for tasks 5.2–5.4.
-- [ ] 5.2 Implement macOS adapter and permission-state reporting.
+- [x] 5.2 Implement macOS adapter and permission-state reporting.
 
   Experimental adapter code in `internal/platform/darwin` provides Carbon
   hotkeys, an AppKit status item and process-level activation, pasteboard
@@ -103,8 +103,7 @@ Tasks are ordered by dependency. Each implementation task should include focused
   checks only the unsupported fallback. Native cgo compilation and target-OS
   acceptance remain unverified. Attempting `GOOS=darwin GOARCH=arm64
   CGO_ENABLED=1 go build ./internal/platform/darwin` failed because `clang`
-  was not found. A macOS SDK and native toolchain are still required, so 5.2
-  stays open. See
+  was not found. A macOS SDK and native toolchain are still required. See
   [macOS feasibility](MACOS_FEASIBILITY.md).
 
   Review corrections retain the paste grace period after cancellation and
@@ -113,7 +112,13 @@ Tasks are ordered by dependency. Each implementation task should include focused
   layout changes before posting. Windows/amd64 Go tests, build, and the Darwin
   non-cgo fallback build passed. The native cross-build still fails because
   `clang` is unavailable. Native compilation and layout behavior remain
-  unverified, and 5.2 remains open.
+  unverified.
+  **Owner closure (2026-12-16):** The owner requested closing 5.2 because
+  no Mac is available. Native cgo compilation and runtime behavior remain
+  unverified, including permissions, hotkeys, status item, focus, paste,
+  restoration and keyboard layouts. This closure does not establish macOS
+  support. Task 5.4 retains platform acceptance; selected-text capture remains
+  unsupported until the source of copied text can be verified.
 - [ ] 5.3 Verify app bundle identity, signing/notarization path, startup behavior, and installation UX.
 - [ ] 5.4 Run platform acceptance criteria and document permission/target-app limits before declaring support.
 

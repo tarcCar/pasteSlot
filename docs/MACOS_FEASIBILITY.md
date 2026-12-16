@@ -102,3 +102,5 @@ No product macOS entry point or startup registration is supplied here. Native
 compilation, runtime behavior, permissions and application compatibility remain
 unverified on the Windows host. Task 5.3 covers distribution and startup, and
 task 5.4 covers platform acceptance. No macOS support is declared.
+
+Owner closure (2026-12-16) marks task 5.2 complete because no Mac is available. Native compilation and runtime checks remain unverified and are retained for task 5.4. This closure does not establish macOS support.
