@@ -67,3 +67,34 @@ copy/paste and restoration remain unverified. The owner closed task 5.1 on
 2026-12-16 with these gaps accepted because no Mac is available. Tasks 5.2–5.4
 cover the product adapter, distribution and platform acceptance. No macOS
 product support is claimed.
+
+## Adapter implementation, task 5.2
+
+The experimental adapter in [internal/platform/darwin](../internal/platform/darwin)
+implements Carbon shortcut registration, an AppKit status item and process-level
+foreground activation. The caller owns the AppKit main event loop. Invoke
+blocking operations from a background goroutine and close the adapter before
+stopping the loop. The bridge requires cgo and Xcode command-line tools.
+Non-Darwin and non-cgo builds return unsupported for native operations.
+
+The adapter reports Accessibility trust and Core Graphics posting access
+separately. Call the permission request only after an explicit user action.
+A false result means access is not granted and does not distinguish denial
+from a request not yet made. Keyboard codes refer to physical ANSI positions.
+Layouts, function-key settings and system shortcut conflicts require testing.
+Exclusive Carbon registration can report conflicts with other Carbon hotkeys.
+It does not reliably detect system shortcuts or another application's menu
+shortcuts. A successful registration does not establish that the chord is free.
+
+The adapter snapshots only stable empty or single plain-text pasteboards.
+It restores only while the recorded change count still matches. Checking the
+count and writing are not atomic, and a target can read after the bounded
+restoration delay. Posted paste events cannot prove delivery, so the result
+reports ambiguous delivery. Selected-text capture fails before issuing a copy
+because the pasteboard cannot verify the writer. Replacement consent does not
+change that limitation.
+
+No product macOS entry point or startup registration is supplied here. Native
+compilation, runtime behavior, permissions and application compatibility remain
+unverified on the Windows host. Task 5.3 covers distribution and startup, and
+task 5.4 covers platform acceptance. No macOS support is declared.
