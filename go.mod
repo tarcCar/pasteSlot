@@ -15,6 +15,7 @@ require (
 	github.com/golang-gui/nanovgo v0.0.16 // indirect
 	github.com/golang-gui/rasterx v0.1.0 // indirect
 	github.com/golang-gui/scanFT v0.1.0 // indirect
+	github.com/jezek/xgb v1.3.1 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xuges/gothread v0.0.1 // indirect
 	golang.org/x/image v0.24.0 // indirect
