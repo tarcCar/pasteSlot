@@ -61,6 +61,9 @@ func (c *loginChange) Rollback(ctx context.Context) error {
 	}
 	loginMu.Lock()
 	defer loginMu.Unlock()
+	if err := cancelled(ctx, platform.CapabilityStartup, "rollback"); err != nil {
+		return err
+	}
 	if c.service.status() != c.after {
 		return failure(platform.CapabilityStartup, "rollback", platform.FailureStale)
 	}
@@ -110,6 +113,9 @@ func (a *Adapter) SetEnabled(ctx context.Context, enabled bool) (platform.Startu
 	}
 	loginMu.Lock()
 	defer loginMu.Unlock()
+	if err := cancelled(ctx, platform.CapabilityStartup, "set"); err != nil {
+		return nil, err
+	}
 	return changeLogin(newLoginService(), enabled)
 }
 

@@ -18,11 +18,12 @@ For distribution, use a Developer ID Application certificate and hardened runtim
 ```sh
 codesign --force --options runtime --timestamp --sign "Developer ID Application: YOUR NAME (TEAMID)" PasteSlot.app
 codesign --verify --strict --verbose=2 PasteSlot.app
-ditto -c -k --keepParent PasteSlot.app PasteSlot.zip
-xcrun notarytool submit PasteSlot.zip --keychain-profile YOUR_PROFILE --wait
+ditto -c -k --keepParent PasteSlot.app PasteSlot-notarization.zip
+xcrun notarytool submit PasteSlot-notarization.zip --keychain-profile YOUR_PROFILE --wait
 xcrun stapler staple PasteSlot.app
 xcrun stapler validate PasteSlot.app
 spctl --assess --type execute --verbose=2 PasteSlot.app
+ditto -c -k --keepParent PasteSlot.app PasteSlot-distribution.zip
 ```
 
 Configure the keychain profile outside the repository. Submission requires an
