@@ -136,15 +136,16 @@ Tasks are ordered by dependency. Each implementation task should include focused
   missing native verification accepted. Signing, notarization, installation and
   login behavior remain unverified. This closure does not establish macOS
   support; task 5.4 retains platform acceptance.
-- [ ] 5.4 Run platform acceptance criteria and document permission/target-app limits before declaring support.
+- [x] 5.4 Run platform acceptance criteria and document permission/target-app limits before declaring support.
 
   The [acceptance record](MACOS_FEASIBILITY.md#task-54-acceptance-record) contains
   the native test matrix and commands. The 2026-12-16 Windows cross-build attempt
   initially lacked clang on PATH. A targeted retry with LLVM installed failed
   on missing macOS headers. Native compilation, permissions,
   target-app behavior, distribution and product acceptance remain unverified.
-  The Darwin product entry point is absent. Task 5.4 remains open and no macOS
-  support is declared.
+  The Darwin product entry point is absent.
+  **Owner closure (2026-12-16)** The owner requested closing 5.4 with native
+  verification gaps accepted. This does not establish macOS support.
 
 ## Phase 6 — Linux
 

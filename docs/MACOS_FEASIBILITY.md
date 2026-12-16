@@ -171,6 +171,10 @@ limitations without recording clipboard or slot contents.
 The adapter needs an AppKit main event loop and background calls for native
 operations. A native adapter harness or integrated product is needed for
 adapter-specific cases that the standalone probe cannot exercise. Record each
-case's OS build, revision, target application and outcome. Leave task 5.4 open
-until required native evidence is available or the owner explicitly records a
-disposition. No supported macOS range is established.
+case's OS build, revision, target application and outcome. No supported macOS range is established.
+
+The owner requested closure of task 5.4 on 2026-12-16 with the native
+verification gaps accepted. This is an administrative closure. Native build,
+permissions, shortcuts, focus, paste, clipboard restoration, distribution,
+login and integrated product acceptance remain unverified. No macOS version
+is declared supported. The matrix above remains available for a future run.
