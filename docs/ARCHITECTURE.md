@@ -152,7 +152,10 @@ The startup capability and product entry point remain unimplemented.
 The adapter accepts only stable empty or single plain-text pasteboard snapshots.
 It conditionally restores the previous value while the recorded change count
 matches. The check and write are not atomic, and a delayed target may read after
-the restoration delay. Posting an event reports ambiguous delivery. A pasteboard
+the restoration delay. Cancellation after posting retains the bounded delay.
+The adapter resolves Command-V using the active keyboard layout and rechecks
+the mapping before posting. Missing or ambiguous mappings are rejected.
+Posting an event reports ambiguous delivery. A pasteboard
 change count cannot identify the writer, so selected-text capture fails before
 requesting a copy, even with replacement consent. The [feasibility report](MACOS_FEASIBILITY.md)
 records the remaining native verification. No macOS support is established.

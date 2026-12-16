@@ -34,7 +34,8 @@ type backend interface {
 	activate(process) bool
 	readBoard() (snapshot, error)
 	writeBoard(expected int64, text string, present bool) (int64, error)
-	postPaste(process, int64) bool
+	pasteKey() (uint16, bool)
+	postPaste(process, int64, uint16) bool
 	close()
 }
 
@@ -94,6 +95,23 @@ func (a *Adapter) available(c platform.Capability, op string) error {
 }
 
 type chord struct{ key, modifiers uint32 }
+
+// pasteKeyForLayout accepts only a unique Command-V translation. A missing
+// or ambiguous mapping must never turn into a different application command.
+func pasteKeyForLayout(characters [128]uint16) (uint16, bool) {
+	var key uint16
+	found := false
+	for code, character := range characters {
+		if character != 'v' && character != 'V' {
+			continue
+		}
+		if found {
+			return 0, false
+		}
+		key, found = uint16(code), true
+	}
+	return key, found
+}
 
 // Carbon virtual key codes describe physical ANSI positions, not characters
 // produced by every keyboard layout.
@@ -486,6 +504,10 @@ func (a *Adapter) PasteText(ctx context.Context, token platform.TargetToken, tex
 	if !a.ops.permissions(false).InputPostingAllowed {
 		return result, failure(platform.CapabilityPaste, "paste", platform.FailurePermissionRequired)
 	}
+	key, ok := a.ops.pasteKey()
+	if !ok {
+		return result, failure(platform.CapabilityPaste, "keyboard_layout", platform.FailureUnsupported)
+	}
 	snap, err := a.ops.readBoard()
 	if err != nil {
 		return result, failure(platform.CapabilityPaste, "snapshot", platform.FailureClipboardNotPreservable)
@@ -540,7 +562,7 @@ func (a *Adapter) PasteText(ctx context.Context, token platform.TargetToken, tex
 		restoreErr := restore()
 		return result, errors.Join(failure(platform.CapabilityPaste, "focus", platform.FailureStale), restoreErr)
 	}
-	if !a.ops.postPaste(p, count) {
+	if !a.ops.postPaste(p, count, key) {
 		restoreErr := restore()
 		return result, errors.Join(failure(platform.CapabilityPaste, "input", platform.FailureFailed), restoreErr)
 	}
@@ -551,11 +573,10 @@ func (a *Adapter) PasteText(ctx context.Context, token platform.TargetToken, tex
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	select {
-	case <-ctx.Done():
-		err = cancelled(ctx, platform.CapabilityPaste, "paste")
-	case <-timer.C:
-	}
+	// Once posted, cancellation cannot retract the input. Keep the temporary
+	// text available for the same bounded period even if the caller cancels.
+	<-timer.C
+	err = cancelled(ctx, platform.CapabilityPaste, "paste")
 	restoreErr := restore()
 	return result, errors.Join(err, restoreErr)
 }

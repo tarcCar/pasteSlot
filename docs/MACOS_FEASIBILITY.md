@@ -89,7 +89,11 @@ shortcuts. A successful registration does not establish that the chord is free.
 The adapter snapshots only stable empty or single plain-text pasteboards.
 It restores only while the recorded change count still matches. Checking the
 count and writing are not atomic, and a target can read after the bounded
-restoration delay. Posted paste events cannot prove delivery, so the result
+restoration delay. The delay remains in effect after cancellation once input
+has been posted. Paste resolves the Command-V key from the current keyboard
+layout and refuses an unavailable or ambiguous mapping. It checks the mapping
+again before posting. Layout behavior still requires native testing.
+Posted paste events cannot prove delivery, so the result
 reports ambiguous delivery. Selected-text capture fails before issuing a copy
 because the pasteboard cannot verify the writer. Replacement consent does not
 change that limitation.
@@ -98,3 +102,5 @@ No product macOS entry point or startup registration is supplied here. Native
 compilation, runtime behavior, permissions and application compatibility remain
 unverified on the Windows host. Task 5.3 covers distribution and startup, and
 task 5.4 covers platform acceptance. No macOS support is declared.
+
+Owner closure (2026-12-16) marks task 5.2 complete because no Mac is available. Native compilation and runtime checks remain unverified and are retained for task 5.4. This closure does not establish macOS support.

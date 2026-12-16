@@ -116,7 +116,18 @@ func (n *nativeBackend) writeBoard(expected int64, text string, present bool) (i
 	}
 	return int64(written), nil
 }
-func (n *nativeBackend) postPaste(p process, count int64) bool {
-	return C.ps_post_paste(C.ps_process{pid: C.int32_t(p.pid), launch: C.double(p.launch)}, C.int64_t(count)) != 0
+func (n *nativeBackend) pasteKey() (uint16, bool) {
+	var characters [128]C.uint16_t
+	if C.ps_command_characters(&characters[0]) == 0 {
+		return 0, false
+	}
+	var translated [128]uint16
+	for i, character := range characters {
+		translated[i] = uint16(character)
+	}
+	return pasteKeyForLayout(translated)
+}
+func (n *nativeBackend) postPaste(p process, count int64, key uint16) bool {
+	return C.ps_post_paste(C.ps_process{pid: C.int32_t(p.pid), launch: C.double(p.launch)}, C.int64_t(count), C.uint16_t(key)) != 0
 }
 func (n *nativeBackend) close() { C.ps_destroy(n.state); n.handle.Delete() }

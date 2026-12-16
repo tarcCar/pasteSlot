@@ -16,5 +16,6 @@ int ps_front(ps_process *p);
 int ps_activate(ps_process p);
 int ps_read_board(ps_snapshot *snap);
 int ps_write_board(int64_t expected, const char *bytes, size_t length, int present, int64_t *written);
-int ps_post_paste(ps_process p, int64_t count);
+int ps_command_characters(uint16_t *characters);
+int ps_post_paste(ps_process p, int64_t count, uint16_t key);
 #endif
