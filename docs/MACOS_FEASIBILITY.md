@@ -112,3 +112,59 @@ in [macOS distribution](../packaging/macos/README.md). The candidate minimum is
 macOS 13. Native signing, notarization, installation and login behavior require
 a Mac and credentials. These checks remain unverified. The product Darwin
 entry point is still absent. No macOS support is declared.
+
+## Task 5.4 acceptance record
+
+The 2026-12-16 attempt ran on Windows, without a Mac or Apple SDK. A cgo
+cross-build attempt using `GOOS=darwin`, `GOARCH=arm64` and
+`CGO_ENABLED=1` with `go build ./internal/platform/darwin` failed with
+`cgo: C compiler "clang" not found`. No native build or runtime checks were
+verified in this attempt. The product has no Darwin entry point, and signed distribution
+and login checks also need an appropriate Mac and signing identity.
+
+On Windows/amd64 with Go 1.26.5, `go test -count=1 ./internal/platform/darwin
+./internal/macosprobe`, `go test -count=1 ./...`, `go build ./...` and
+`git diff --check` passed. With `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0`,
+`go build ./internal/platform/darwin` passed for the unsupported fallback only.
+These results do not exercise the native bridge.
+
+Use an Apple Silicon Mac with Xcode command-line tools and Go 1.24 or newer.
+From the repository root, record the revision and environment before running
+the native checks.
+
+```sh
+git rev-parse HEAD
+sw_vers
+uname -m
+go version
+xcodebuild -version
+CGO_ENABLED=1 go test -count=1 ./internal/platform/darwin ./internal/macosprobe
+CGO_ENABLED=1 go build ./internal/platform/darwin
+CGO_ENABLED=1 go build -o /tmp/pasteslot-macos-prototype ./cmd/macos-prototype
+CGO_ENABLED=1 go test -count=1 ./...
+CGO_ENABLED=1 go build ./...
+```
+
+The standalone probe can be run with `/tmp/pasteslot-macos-prototype`.
+It exercises its own bridge, so record its results separately from adapter or
+product results. Use a disposable user session and synthetic text and clipboard
+data. The probe can replace the general clipboard. Record outcomes and
+limitations without recording clipboard or slot contents.
+
+| Check | Current result | Native procedure |
+| --- | --- | --- |
+| Native compilation | Not verified | Run the commands above and record failures verbatim after removing personal paths. |
+| Shortcuts and menu | Not tested | Check default and alternate registrations, a conflicting registration, menu actions, quit and re-registration. Record keyboard layout and system shortcut conflicts separately. |
+| Permissions | Not tested | Observe Accessibility trust and input-posting access separately. Exercise denial and an explicit request and grant in a disposable session. |
+| Focus and paste | Not tested | In TextEdit, a browser field and a terminal, check the actual target and delivered synthetic text. Record focus, layout and delayed reads; posting alone is not delivery evidence. |
+| Clipboard | Not tested | Exercise empty, plain-text and unsupported formats and an intervening clipboard write. Check conditional restoration and its timing. Record whether the probe or adapter was used. |
+| Selected-text capture | Unsupported by adapter | Verify the adapter returns unsupported before requesting copy, including with replacement consent. The probe's copy experiment cannot verify the writer. |
+| Distribution and login | Not tested | Follow the [distribution instructions](../packaging/macos/README.md) with a product executable and authorized credentials. Verify signing, notarization, installation, login approval, sign-in, relocation and removal. |
+| Integrated product | Blocked | A Darwin product entry point is absent. Once available, verify the shared popup, keyboard and click selection, cancel, settings, persistence and paste on the target OS. |
+
+The adapter needs an AppKit main event loop and background calls for native
+operations. A native adapter harness or integrated product is needed for
+adapter-specific cases that the standalone probe cannot exercise. Record each
+case's OS build, revision, target application and outcome. Leave task 5.4 open
+until required native evidence is available or the owner explicitly records a
+disposition. No supported macOS range is established.

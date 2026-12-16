@@ -138,6 +138,13 @@ Tasks are ordered by dependency. Each implementation task should include focused
   support; task 5.4 retains platform acceptance.
 - [ ] 5.4 Run platform acceptance criteria and document permission/target-app limits before declaring support.
 
+  The [acceptance record](MACOS_FEASIBILITY.md#task-54-acceptance-record) contains
+  the native test matrix and commands. The 2026-12-16 Windows cross-build attempt
+  failed because clang was unavailable. Native compilation, permissions,
+  target-app behavior, distribution and product acceptance remain unverified.
+  The Darwin product entry point is absent. Task 5.4 remains open and no macOS
+  support is declared.
+
 ## Phase 6 — Linux
 
 - [ ] 6.1 Define initial Linux scope (X11 first or another explicit target) and required runtime libraries.
