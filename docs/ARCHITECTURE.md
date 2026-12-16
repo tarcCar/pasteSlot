@@ -162,7 +162,39 @@ records the remaining native verification. No macOS support is established.
 
 ### Linux
 
-Start with an explicitly scoped X11 adapter if product requirements allow. Investigate system tray conventions and runtime libraries. Wayland is a separate feasibility/support gate: portal availability, compositor behavior, global shortcut support, focus control, and input simulation must be individually tested. Do not imply GOUI's Linux/X11 rendering means global integration works on Wayland.
+The initial investigation targets Linux x86-64 in a native X11 session.
+Xfce and KDE Plasma X11 sessions are candidate test environments where available.
+Neither desktop has been verified. GOUI's X11 rendering does not establish
+native integration or XWayland compatibility.
+
+For task 6.2, investigate [X11 passive key grabs](https://www.x.org/docs/X11/xlib.pdf)
+and report conflicts, including
+modifier and keyboard-layout handling. A native library binding may need Xlib
+and libXtst, or an X11 protocol client may implement these requests directly.
+The window manager can affect focus
+restoration. Test [XTEST](https://www.x.org/releases/current/doc/libXtst/xtestlib.pdf)
+availability and actual input delivery. A posted input event alone does not
+prove paste delivery.
+
+[X11 clipboard selections](https://www.x.org/docs/ICCCM/icccm.pdf) are owned by
+clients and transfers can be asynchronous.
+A selection owner window alone does not establish the source process or prove
+that a copy came from the target. Require fresh target-attributed evidence
+before saving, and fail closed when attribution cannot be established. Bound
+transfers and restore only when safe, reporting skipped restoration or ambiguous
+delivery. Test concurrent ownership changes and delayed reads using synthetic
+text.
+
+Investigate the [X11 system tray protocol](https://specifications.freedesktop.org/systemtray/latest/) and the D-Bus [StatusNotifierItem](https://specifications.freedesktop.org/status-notifier-item/latest/)
+protocol. A tray host may be absent. Report that state and test lifecycle and
+cleanup on each candidate desktop. Select an integration only after the
+prototype establishes availability and behavior.
+
+Wayland remains a separate feasibility and support decision. Test [portal](https://flatpak.github.io/xdg-desktop-portal/docs/)
+availability, user permission, compositor behavior, global shortcuts, focus
+and input independently. XWayland rendering does not establish native Wayland
+integration. Tasks 6.4 and 6.5 cover that investigation and any tested support
+boundary.
 
 ## 11. Reliability and privacy
 

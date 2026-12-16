@@ -177,3 +177,14 @@ The candidate macOS distribution uses a stable application bundle identifier
 and the macOS 13 or later ServiceManagement login service. Registration is
 explicit and subject to OS approval. Packaging and startup have not been
 validated on macOS. Product support remains subject to task 5.4.
+
+### Linux investigation scope
+
+The initial candidate is Linux x86-64 on a native X11 session. Xfce and KDE
+Plasma X11 sessions are candidates for prototype testing where available.
+The prototype must establish shortcut, tray, focus, clipboard and paste
+behavior before an X11 adapter is considered verified. Selected-text capture
+requires fresh target-attributed evidence and must fail closed when the source
+cannot be established. No Linux desktop is supported by this scope decision.
+XWayland and native Wayland require separate validation of compositor policy,
+permissions, shortcuts, focus and input. See [the architecture](ARCHITECTURE.md#linux).

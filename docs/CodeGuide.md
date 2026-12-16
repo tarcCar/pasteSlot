@@ -164,3 +164,21 @@ new obligations before distributing a new dependency.
 - Preserve valid in-memory configuration when a file edit is invalid; report the problem and leave the input available for recovery.
 - Keep changes aligned with the MVP. Defer search, groups, variables, encryption, profiles, and import/export unless the user or updated spec requests them.
 - Update `SPEC.md`, `ARCHITECTURE.md`, and `TASKS.md` when implementation evidence changes product behavior, platform support, or a project decision.
+
+### Linux runtime and integration baseline
+
+GOUI v0.8.2 documents Linux x86-64 on X11. Its
+[pinned README](https://github.com/golang-gui/goui/blob/v0.8.2/README.md#platforms-and-dependencies)
+lists X11, Xext, Xrender, Xrandr, Xcursor, GL/GLX, GLib/GIO, Fontconfig and
+Pango/Cairo runtime libraries. GTK supplies appearance settings and native
+file dialogs. Actual library use depends on the backend and features used.
+The GOUI build can use CGO_ENABLED=0 without a C compiler or development
+headers. Runtime libraries must still be available on the target desktop.
+
+For task 6.2, verify native X11 integration separately on candidate Xfce and
+KDE Plasma sessions where available. Record the distribution, desktop, display
+session and library versions. Test shortcut conflicts, tray host availability,
+focus, explicit copy freshness and attribution, paste delivery, and conditional
+clipboard restoration. X11 selection ownership alone cannot prove the source
+process. Keep XWayland and native Wayland validation separate. The
+[architecture](ARCHITECTURE.md#linux) records the candidate protocols and limits.
