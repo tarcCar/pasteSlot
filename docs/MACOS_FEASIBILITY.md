@@ -128,6 +128,12 @@ On Windows/amd64 with Go 1.26.5, `go test -count=1 ./internal/platform/darwin
 `go build ./internal/platform/darwin` passed for the unsupported fallback only.
 These results do not exercise the native bridge.
 
+LLVM clang 23.1.7 was subsequently found in the Windows LLVM installation
+directory, outside the process PATH. Adding it to PATH exposed a Windows-target
+error. Setting CC=clang --target=arm64-apple-darwin then failed on missing
+errno.h, stdlib.h and pthread.h. No Apple SDK or Xcode tools were found. The
+compiler alone does not provide macOS frameworks or a native runtime.
+
 Use an Apple Silicon Mac with Xcode command-line tools and Go 1.24 or newer.
 From the repository root, record the revision and environment before running
 the native checks.

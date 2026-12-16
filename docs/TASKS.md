@@ -140,7 +140,8 @@ Tasks are ordered by dependency. Each implementation task should include focused
 
   The [acceptance record](MACOS_FEASIBILITY.md#task-54-acceptance-record) contains
   the native test matrix and commands. The 2026-12-16 Windows cross-build attempt
-  failed because clang was unavailable. Native compilation, permissions,
+  initially lacked clang on PATH. A targeted retry with LLVM installed failed
+  on missing macOS headers. Native compilation, permissions,
   target-app behavior, distribution and product acceptance remain unverified.
   The Darwin product entry point is absent. Task 5.4 remains open and no macOS
   support is declared.
