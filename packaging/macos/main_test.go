@@ -29,17 +29,28 @@ func TestBundle(t *testing.T) {
 	if err := os.WriteFile(src, []byte("synthetic"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := assemble(src, out, "1.2.3"); err != nil {
+	notices := filepath.Join(dir, "notices.txt")
+	if err := os.WriteFile(notices, []byte("test notices"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if err := assemble(src, out, "1.2.3", notices); err != nil {
+		t.Fatal(err)
+	}
+	noticeData, err := os.ReadFile(filepath.Join(out, "Contents", "Resources", "THIRD_PARTY_NOTICES.txt"))
+	if err != nil || string(noticeData) != "test notices" {
+		t.Fatal("bad notices")
+	}
+	if err := assemble(src, filepath.Join(dir, "Missing.app"), "1.2.3", ""); err == nil {
+		t.Fatal("accepted missing notices")
 	}
 	data, err := os.ReadFile(filepath.Join(out, "Contents", "MacOS", "pasteslot"))
 	if err != nil || string(data) != "synthetic" {
 		t.Fatal("bad executable")
 	}
-	if err := assemble(src, out, "1.2.3"); err == nil {
+	if err := assemble(src, out, "1.2.3", notices); err == nil {
 		t.Fatal("overwrote bundle")
 	}
-	if err := assemble(src, filepath.Join(dir, "Bad.app"), "../bad"); err == nil {
+	if err := assemble(src, filepath.Join(dir, "Bad.app"), "../bad", notices); err == nil {
 		t.Fatal("accepted invalid version")
 	}
 }

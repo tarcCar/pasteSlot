@@ -48,3 +48,35 @@ func TestLoginChange(t *testing.T) {
 		t.Fatal("cancellation not reported", err)
 	}
 }
+
+type approvalLogin struct {
+	value        int
+	failRollback bool
+}
+
+func (f *approvalLogin) status() int { return f.value }
+func (f *approvalLogin) set(enabled bool) bool {
+	if enabled {
+		f.value = loginApproval
+		return true
+	}
+	if f.failRollback {
+		return false
+	}
+	f.value = loginAbsent
+	return true
+}
+func TestLoginApprovalRollback(t *testing.T) {
+	f := &approvalLogin{}
+	if _, err := changeLogin(f, true); !errors.Is(err, platform.ErrPermissionRequired) || f.value != loginAbsent {
+		t.Fatal("approval rollback failed", err)
+	}
+	f.failRollback = true
+	if _, err := changeLogin(f, true); !errors.Is(err, platform.ErrFailed) {
+		t.Fatal("rollback failure hidden", err)
+	}
+	f.failRollback = false
+	if _, err := changeLogin(f, false); err != nil || f.value != loginAbsent {
+		t.Fatal("pending item could not be disabled", err)
+	}
+}

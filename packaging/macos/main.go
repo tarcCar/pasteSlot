@@ -29,12 +29,19 @@ func plist(version string) string {
 `, bundleID, version, version)
 }
 
-func assemble(executable, output, version string) error {
+func assemble(executable, output, version, notices string) error {
 	if !versionPattern.MatchString(version) {
 		return fmt.Errorf("version must have three numeric components")
 	}
-	if executable == "" || output == "" || filepath.Ext(output) != ".app" {
-		return fmt.Errorf("executable and new .app output are required")
+	if executable == "" || output == "" || notices == "" || filepath.Ext(output) != ".app" {
+		return fmt.Errorf("executable, notices and new .app output are required")
+	}
+	noticeData, err := os.ReadFile(notices)
+	if err != nil {
+		return fmt.Errorf("read notices: %w", err)
+	}
+	if len(noticeData) == 0 {
+		return fmt.Errorf("notices must not be empty")
 	}
 	src, err := os.Open(executable)
 	if err != nil {
@@ -73,6 +80,13 @@ func assemble(executable, output, version string) error {
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist(version)), 0644); err != nil {
 		return err
 	}
+	resources := filepath.Join(contents, "Resources")
+	if err := os.MkdirAll(resources, 0755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(resources, "THIRD_PARTY_NOTICES.txt"), noticeData, 0644); err != nil {
+		return err
+	}
 	success = true
 	return nil
 }
@@ -81,8 +95,9 @@ func main() {
 	executable := flag.String("executable", "", "Darwin executable")
 	output := flag.String("output", "", "new .app path")
 	version := flag.String("version", "", "numeric version")
+	notices := flag.String("notices", "", "third-party notices file")
 	flag.Parse()
-	if err := assemble(*executable, *output, *version); err != nil {
+	if err := assemble(*executable, *output, *version, *notices); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

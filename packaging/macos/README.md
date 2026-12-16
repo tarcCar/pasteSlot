@@ -8,11 +8,11 @@ Supply a built Darwin executable explicitly. The Windows executable is unsuitabl
 From the repository root on a Mac, assemble a new unsigned development bundle
 
 ```sh
-sh packaging/macos/assemble.sh -executable /path/to/darwin/pasteslot -output PasteSlot.app -version 1.0.0
+sh packaging/macos/assemble.sh -executable /path/to/darwin/pasteslot -output PasteSlot.app -version 1.0.0 -notices /path/to/THIRD_PARTY_NOTICES.txt
 plutil -lint PasteSlot.app/Contents/Info.plist
 ```
 
-Include the notices for all dependencies linked into the supplied executable.
+Supply the notices for all dependencies linked into the executable. The assembler copies them into Contents/Resources.
 For distribution, use a Developer ID Application certificate and hardened runtime
 
 ```sh

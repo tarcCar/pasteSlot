@@ -91,7 +91,9 @@ func changeLogin(s loginService, enabled bool) (platform.StartupChange, error) {
 	after := s.status()
 	if after == loginApproval {
 		if before == loginAbsent {
-			_ = s.set(false)
+			if !s.set(false) || s.status() != loginAbsent {
+				return nil, failure(platform.CapabilityStartup, "rollback", platform.FailureFailed)
+			}
 		}
 		return nil, failure(platform.CapabilityStartup, "set", platform.FailurePermissionRequired)
 	}
