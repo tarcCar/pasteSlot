@@ -141,6 +141,13 @@ The Phase 0 save prototype showed that the default shortcut can insert a literal
 
 Implement a separate adapter after Windows workflow is stable. Verify global shortcut mechanism, status item, paste/copy input permission requirements, app identity/signing, and clipboard restoration. Report and request permissions only when needed.
 
+The isolated [macOS feasibility probe](MACOS_FEASIBILITY.md) explores Carbon
+hotkeys, AppKit status and activation, and Core Graphics input. Its portable
+clipboard policies are tested independently. Pasteboard change counts do not
+identify the source of a copy, so the probe does not save copied text. Native
+build and behavior remain unverified on the Windows host. No production macOS
+adapter or support claim is established.
+
 ### Linux
 
 Start with an explicitly scoped X11 adapter if product requirements allow. Investigate system tray conventions and runtime libraries. Wayland is a separate feasibility/support gate: portal availability, compositor behavior, global shortcut support, focus control, and input simulation must be individually tested. Do not imply GOUI's Linux/X11 rendering means global integration works on Wayland.
