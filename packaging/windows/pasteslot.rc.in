@@ -1,0 +1,31 @@
+#include <windows.h>
+
+1 ICON "pasteslot.ico"
+
+1 VERSIONINFO
+ FILEVERSION @NUMERIC@
+ PRODUCTVERSION @NUMERIC@
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "CompanyName", "PasteSlot\0"
+   VALUE "FileDescription", "PasteSlot\0"
+   VALUE "FileVersion", "@VERSION@\0"
+   VALUE "InternalName", "pasteslot\0"
+   VALUE "OriginalFilename", "pasteslot.exe\0"
+   VALUE "ProductName", "PasteSlot\0"
+   VALUE "ProductVersion", "@VERSION@\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END
