@@ -119,7 +119,7 @@ Tasks are ordered by dependency. Each implementation task should include focused
   restoration and keyboard layouts. This closure does not establish macOS
   support. Task 5.4 retains platform acceptance; selected-text capture remains
   unsupported until the source of copied text can be verified.
-- [ ] 5.3 Verify app bundle identity, signing/notarization path, startup behavior, and installation UX.
+- [x] 5.3 Verify app bundle identity, signing/notarization path, startup behavior, and installation UX.
 
   Experimental bundle assembly, required dependency notices, ServiceManagement
   login registration and distribution instructions are prepared. The bundle
@@ -132,7 +132,10 @@ Tasks are ordered by dependency. Each implementation task should include focused
   With `CGO_ENABLED=1` the same cross-build failed because clang was not
   available. Native compilation, signing, notarization, installation and login
   behavior remain unverified. The product Darwin entry point is still absent.
-  Task 5.3 remains open pending native evidence or explicit owner disposition.
+  **Owner closure (2026-12-16):** The owner requested closing 5.3 with the
+  missing native verification accepted. Signing, notarization, installation and
+  login behavior remain unverified. This closure does not establish macOS
+  support; task 5.4 retains platform acceptance.
 - [ ] 5.4 Run platform acceptance criteria and document permission/target-app limits before declaring support.
 
 ## Phase 6 — Linux
