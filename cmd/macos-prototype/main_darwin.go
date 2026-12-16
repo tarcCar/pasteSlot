@@ -36,6 +36,10 @@ func goProbeCanRestore(owned, current C.longlong) C.int {
 	return 0
 }
 
+func testPlainTextWrite() bool {
+	return C.probeTestPlainTextWrite() != 0
+}
+
 func init() {
 	runtime.LockOSThread()
 }

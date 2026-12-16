@@ -10,6 +10,14 @@
 #import "_cgo_export.h"
 #import "bridge.h"
 
+// Declare the type before writing. The returned count identifies this write
+// without adopting a later owner's change count.
+static BOOL writePlainText(NSPasteboard *board, NSString *text, NSInteger *count) {
+    NSInteger declared = [board declareTypes:@[NSPasteboardTypeString] owner:nil];
+    if (count) *count = declared;
+    return [board setString:text forType:NSPasteboardTypeString];
+}
+
 // The prototype owns all AppKit state on the startup thread. No clipboard
 // contents cross the bridge or appear in diagnostics.
 @interface ProbeController : NSObject <NSApplicationDelegate> {
@@ -208,16 +216,17 @@ static OSStatus hotkeyCallback(EventHandlerCallRef next, EventRef event, void *d
     if (identifier == 1) {
         [previousText release];
         previousText = [snapshot copy];
-        NSInteger written = [board clearContents];
+        NSInteger written = -1;
+        BOOL ok = writePlainText(board, @"PasteSlot synthetic test", &written);
         ownedCount = written;
-        if (![board setString:@"PasteSlot synthetic test" forType:NSPasteboardTypeString]) {
+        if (!ok) {
             [self restoreClipboard:nil];
             CFRelease(down);
             CFRelease(up);
             [self setMessage:@"Clipboard write failed; restoration attempted"];
             return;
         }
-        // clearContents returns the ownership count. Never adopt a later
+        // declareTypes returns the ownership count. Never adopt a later
         // count, since another process could have taken ownership.
         if ([board changeCount] != ownedCount) {
             [previousText release];
@@ -258,8 +267,12 @@ static OSStatus hotkeyCallback(EventHandlerCallRef next, EventRef event, void *d
     if (ownedCount < 0) return;
     NSPasteboard *board = [NSPasteboard generalPasteboard];
     if (goProbeCanRestore(ownedCount, [board changeCount])) {
-        [board clearContents];
-        BOOL ok = !previousText || [board setString:previousText forType:NSPasteboardTypeString];
+        BOOL ok = YES;
+        if (previousText) {
+            ok = writePlainText(board, previousText, NULL);
+        } else {
+            [board clearContents];
+        }
         [self setMessage:ok ? @"Clipboard restored" : @"Clipboard restoration failed"];
     } else {
         [self setMessage:@"Clipboard changed; restoration skipped"];
@@ -311,5 +324,30 @@ void runProbe(void) {
         [controller cleanup];
         [app setDelegate:nil];
         [controller release];
+    }
+}
+
+// Exercise the same writer on an isolated board without touching the user's
+// clipboard. The named board must be released even if a write fails.
+int probeTestPlainTextWrite(void) {
+    @autoreleasepool {
+        NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+        if (!board) return 0;
+        int result = 0;
+        @try {
+            NSInteger count = -1;
+            NSString *sample = @"PasteSlot private probe";
+            BOOL written = writePlainText(board, sample, &count);
+            result = written && count >= 0 && [board changeCount] == count &&
+                [[board stringForType:NSPasteboardTypeString] isEqualToString:sample];
+            if (result) {
+                written = writePlainText(board, @"", &count);
+                result = written && [board changeCount] == count &&
+                    [[board stringForType:NSPasteboardTypeString] isEqualToString:@""];
+            }
+        } @finally {
+            [board releaseGlobally];
+        }
+        return result;
     }
 }
