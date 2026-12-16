@@ -149,7 +149,19 @@ Tasks are ordered by dependency. Each implementation task should include focused
 
 ## Phase 6 — Linux
 
-- [ ] 6.1 Define initial Linux scope (X11 first or another explicit target) and required runtime libraries.
+- [x] 6.1 Define initial Linux scope (X11 first or another explicit target) and required runtime libraries.
+
+  The initial investigation targets native X11 on Linux x86-64. Candidate
+  sessions are Xfce and KDE Plasma on X11 where available. The
+  [architecture](ARCHITECTURE.md#linux) records native integration candidates
+  and attribution limits. The [CodeGuide](CodeGuide.md#linux-runtime-and-integration-baseline)
+  records GOUI v0.8.2 runtime libraries. Wayland and XWayland remain subject
+  to separate validation. No Linux support is established.
+
+  On Windows/amd64 with Go 1.26.5, `go test -count=1 ./...`,
+  `go build ./...` and `git diff --check` passed. The pinned GOUI README and
+  X11 and freedesktop specifications were checked. Native Linux behavior was
+  not tested; tasks 6.2 and 6.3 retain prototype and adapter verification.
 - [ ] 6.2 Prototype global hotkeys, tray, clipboard, focus, and paste on representative desktops.
 - [ ] 6.3 Implement and verify X11 adapter if feasibility passes.
 - [ ] 6.4 Separately investigate Wayland portals/compositor policy for shortcuts, focus, and input simulation.
