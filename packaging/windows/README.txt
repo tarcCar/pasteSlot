@@ -1,5 +1,7 @@
 PasteSlot for Windows x64
 
+THIRD_PARTY_NOTICES.txt contains the licenses for the bundled dependencies.
+
 Install
 1. Extract the ZIP to a folder you own, such as %LOCALAPPDATA%\Programs\PasteSlot.
 2. Run pasteslot.exe from that folder. Use the tray icon to open Settings or quit.

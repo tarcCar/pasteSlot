@@ -89,6 +89,35 @@ GOUI supports builds with `CGO_ENABLED=0`, but it loads native system libraries 
 
 Packaging, signing, and native behavior still need platform-specific verification. These UI APIs do not establish OS-level global-hotkey registration, a system tray, focus restoration, or injected paste. Keep those capabilities in platform adapters and verify them separately as required by the spec.
 
+### GOUI API review for v0.8.2
+
+The Windows entry point uses `ui.Run` from main, `ui.Window` for the
+declarative window, and `App.FindWindow`, `Show` and `RequestState` to manage
+its lifetime. The pinned [app source](https://github.com/golang-gui/goui/blob/v0.8.2/ui/app.go)
+documents that window handles are GUI-thread-affine. Background callbacks use
+`App.Post` before accessing them. The [window source](https://github.com/golang-gui/goui/blob/v0.8.2/ui/window.go)
+and [GUI window API](https://pkg.go.dev/github.com/golang-gui/goui@v0.8.2/gui#Window)
+define the window operations.
+
+Shared views use `ui.MakeState`, bound inputs, labels, buttons, boxes and
+scroll views. The [state source](https://github.com/golang-gui/goui/blob/v0.8.2/ui/state.go)
+and [UI API](https://pkg.go.dev/github.com/golang-gui/goui@v0.8.2/ui)
+describe these APIs. [Window and view shortcuts](https://github.com/golang-gui/goui/blob/v0.8.2/ui/shortcut.go)
+handle input within the focused UI. Windows global shortcuts and the tray
+remain the responsibility of the native adapter. This source review does not
+establish native acceptance.
+
+### Windows dependency notices
+
+The portable ZIP includes [third-party notices](../packaging/windows/THIRD_PARTY_NOTICES.txt)
+for the normal Windows amd64, CGO-disabled executable and the Go runtime.
+The package build checks the notices against the linked module versions and
+their license files. After changing dependencies or the Go toolchain, run
+`./packaging/windows/generate-notices.ps1`, review the changes and run
+`./packaging/windows/generate-notices.ps1 -Check` and
+`./packaging/windows/test.ps1` on Windows. Inspect upstream notices for any
+new obligations before distributing a new dependency.
+
 ## Platform integration
 
 - Keep global shortcut registration, tray lifecycle, foreground-target handling, clipboard operations, simulated copy/paste, and startup behavior behind narrow adapter contracts.

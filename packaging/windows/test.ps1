@@ -15,9 +15,13 @@ try {
     $extract = Join-Path $temp 'extracted'
     Expand-Archive -LiteralPath $archive -DestinationPath $extract
     $files = @(Get-ChildItem -LiteralPath $extract -Recurse -File)
-    if ($files.Count -ne 2 -or $files.Name -notcontains 'pasteslot.exe' -or $files.Name -notcontains 'README.txt') {
+    if ($files.Count -ne 3 -or $files.Name -notcontains 'pasteslot.exe' -or
+        $files.Name -notcontains 'README.txt' -or $files.Name -notcontains 'THIRD_PARTY_NOTICES.txt') {
         throw 'Unexpected archive contents.'
     }
+    $noticeHash = (Get-FileHash -LiteralPath (Join-Path $extract 'THIRD_PARTY_NOTICES.txt')).Hash
+    $sourceHash = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.txt')).Hash
+    if ($noticeHash -ne $sourceHash) { throw 'Packaged notices differ from the checked-in file.' }
     $exe = Join-Path $extract 'pasteslot.exe'
     $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
     $commit = (& git -C (Join-Path $PSScriptRoot '../..') rev-parse --short HEAD).Trim()
