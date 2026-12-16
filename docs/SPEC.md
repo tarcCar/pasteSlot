@@ -170,3 +170,10 @@ Build a disposable Windows prototype using a pinned GOUI release and minimal nat
 - Clipboard ownership and delayed rendering differ by OS. Define restoration behavior after the Windows prototype and test against applications that read clipboard asynchronously.
 - GOUI is evolving. Pin the version, record the tested commit/release, and upgrade only with migration review.
 - Resource-use characterization is optional. Any concrete resource-use claim should be based on measurements of the relevant PasteSlot build and target environment.
+
+### Experimental macOS login registration
+
+The candidate macOS distribution uses a stable application bundle identifier
+and the macOS 13 or later ServiceManagement login service. Registration is
+explicit and subject to OS approval. Packaging and startup have not been
+validated on macOS. Product support remains subject to task 5.4.

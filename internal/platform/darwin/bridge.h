@@ -19,3 +19,6 @@ int ps_write_board(int64_t expected, const char *bytes, size_t length, int prese
 int ps_command_characters(uint16_t *characters);
 int ps_post_paste(ps_process p, int64_t count, uint16_t key);
 #endif
+
+int ps_login_status(void);
+int ps_login_set(int enabled);
