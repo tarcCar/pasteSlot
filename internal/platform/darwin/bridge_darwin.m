@@ -342,3 +342,40 @@ int ps_post_paste(ps_process p, int64_t count, uint16_t key) {
     });
     return result;
 }
+
+#import <ServiceManagement/ServiceManagement.h>
+
+static BOOL ps_login_bundle_valid(void) {
+    NSBundle *bundle = [NSBundle mainBundle];
+    return [[bundle bundleIdentifier] isEqualToString:@"io.github.tarccar.pasteslot"] &&
+        [[[[bundle bundleURL] path] pathExtension] isEqualToString:@"app"] &&
+        [[[bundle executableURL] lastPathComponent] isEqualToString:@"pasteslot"];
+}
+
+int ps_login_status(void) {
+    __block int result = 3;
+    onMain(^{
+        if (@available(macOS 13.0, *)) {
+            if (!ps_login_bundle_valid()) return;
+            switch ([SMAppService mainAppService].status) {
+                case SMAppServiceStatusNotRegistered: result = 0; break;
+                case SMAppServiceStatusEnabled: result = 1; break;
+                case SMAppServiceStatusRequiresApproval: result = 2; break;
+                default: result = 3; break;
+            }
+        }
+    });
+    return result;
+}
+int ps_login_set(int enabled) {
+    __block BOOL success = NO;
+    onMain(^{
+        if (@available(macOS 13.0, *)) {
+            if (!ps_login_bundle_valid()) return;
+            NSError *error = nil;
+            SMAppService *service = [SMAppService mainAppService];
+            success = enabled ? [service registerAndReturnError:&error] : [service unregisterAndReturnError:&error];
+        }
+    });
+    return success ? 1 : 0;
+}

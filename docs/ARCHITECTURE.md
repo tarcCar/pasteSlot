@@ -173,3 +173,10 @@ Start with an explicitly scoped X11 adapter if product requirements allow. Inves
 - Paste operations are serialized; popup repeats cannot launch concurrent clipboard writes.
 - No background clipboard listener, telemetry, network request, or sensitive-content logging.
 - Plain JSON is not encrypted. Make this clear in product docs.
+
+### Experimental macOS distribution and startup
+
+The macOS bundle metadata and assembly tool live in `packaging/macos`.
+The Darwin adapter implements the startup contract through ServiceManagement on
+macOS 13 or later, requiring the matching application bundle. The OS status
+is authoritative. Native validation and product entry-point wiring remain open.

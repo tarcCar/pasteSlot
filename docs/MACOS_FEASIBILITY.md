@@ -104,3 +104,11 @@ unverified on the Windows host. Task 5.3 covers distribution and startup, and
 task 5.4 covers platform acceptance. No macOS support is declared.
 
 Owner closure (2026-12-16) marks task 5.2 complete because no Mac is available. Native compilation and runtime checks remain unverified and are retained for task 5.4. This closure does not establish macOS support.
+
+## Task 5.3 distribution work
+
+Experimental bundle assembly and a ServiceManagement login adapter are described
+in [macOS distribution](../packaging/macos/README.md). The candidate minimum is
+macOS 13. Native signing, notarization, installation and login behavior require
+a Mac and credentials. These checks remain unverified. The product Darwin
+entry point is still absent. No macOS support is declared.
