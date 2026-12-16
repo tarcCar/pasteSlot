@@ -2,6 +2,8 @@
 
 Windows-first Go desktop application for permanent text slots.
 
+See the [user guide](docs/USER_GUIDE.md) for slot usage, JSON configuration, privacy, permissions, and Windows limitations.
+
 ## Development bootstrap
 
 - Go 1.24 or newer
