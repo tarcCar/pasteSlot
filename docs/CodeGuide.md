@@ -175,10 +175,11 @@ file dialogs. Actual library use depends on the backend and features used.
 The GOUI build can use CGO_ENABLED=0 without a C compiler or development
 headers. Runtime libraries must still be available on the target desktop.
 
-For task 6.2, verify native X11 integration separately on candidate Xfce and
-KDE Plasma sessions where available. Record the distribution, desktop, display
-session and library versions. Test shortcut conflicts, tray host availability,
-focus, explicit copy freshness and attribution, paste delivery, and conditional
-clipboard restoration. X11 selection ownership alone cannot prove the source
-process. Keep XWayland and native Wayland validation separate. The
-[architecture](ARCHITECTURE.md#linux) records the candidate protocols and limits.
+Task 6.2 tested XGB v1.3.1 on private Xvfb displays with Xfce and KDE Plasma
+under WSL. The [feasibility record](LINUX_FEASIBILITY.md) lists commands,
+versions and limitations. The probe uses X11 key grabs, XTEST, XFixes and XEmbed.
+Keep platform integration separate from GOUI. X11 selection ownership alone
+cannot prove the source process. Require fresh target-attributed evidence for
+capture. Verify application behavior and native hardware for task 6.3, and
+keep XWayland and native Wayland validation separate. The
+[architecture](ARCHITECTURE.md#linux) records the protocols and limits.
