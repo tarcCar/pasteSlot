@@ -162,19 +162,17 @@ records the remaining native verification. No macOS support is established.
 
 ### Linux
 
-The initial investigation targets Linux x86-64 in a native X11 session.
-Xfce and KDE Plasma X11 sessions are candidate test environments where available.
-Neither desktop has been verified. GOUI's X11 rendering does not establish
-native integration or XWayland compatibility.
+The initial investigation targets Linux x86-64 in an X11 session.
+Task 6.2 exercised Xfce and KDE Plasma X11 on private Xvfb displays under WSL.
+The [feasibility record](LINUX_FEASIBILITY.md) distinguishes those results from
+native hardware, GOUI integration and product acceptance. GOUI's X11 rendering
+does not establish XWayland compatibility.
 
-For task 6.2, investigate [X11 passive key grabs](https://www.x.org/docs/X11/xlib.pdf)
-and report conflicts, including
-modifier and keyboard-layout handling. A native library binding may need Xlib
-and libXtst, or an X11 protocol client may implement these requests directly.
-The window manager can affect focus
-restoration. Test [XTEST](https://www.x.org/releases/current/doc/libXtst/xtestlib.pdf)
-availability and actual input delivery. A posted input event alone does not
-prove paste delivery.
+The prototype uses XGB for [X11 passive key grabs](https://www.x.org/docs/X11/xlib.pdf)
+and [XTEST](https://www.x.org/releases/current/doc/libXtst/xtestlib.pdf). It
+discovers lock modifiers, waits for release and checks focus before input.
+Window managers can affect focus restoration. A posted input event alone does
+not prove paste delivery. Validate each application and layout before support.
 
 [X11 clipboard selections](https://www.x.org/docs/ICCCM/icccm.pdf) are owned by
 clients and transfers can be asynchronous.
@@ -185,10 +183,11 @@ transfers and restore only when safe, reporting skipped restoration or ambiguous
 delivery. Test concurrent ownership changes and delayed reads using synthetic
 text.
 
-Investigate the [X11 system tray protocol](https://specifications.freedesktop.org/systemtray/latest/) and the D-Bus [StatusNotifierItem](https://specifications.freedesktop.org/status-notifier-item/latest/)
-protocol. A tray host may be absent. Report that state and test lifecycle and
-cleanup on each candidate desktop. Select an integration only after the
-prototype establishes availability and behavior.
+The [X11 system tray protocol](https://specifications.freedesktop.org/systemtray/latest/)
+worked with the tested Xfce panel and Plasma XEmbed proxy. A host may be absent
+or disappear. Report that state and clean up. D-Bus
+[StatusNotifierItem](https://specifications.freedesktop.org/status-notifier-item/latest/)
+remains a candidate where an XEmbed host is unavailable.
 
 Wayland remains a separate feasibility and support decision. Test [portal](https://flatpak.github.io/xdg-desktop-portal/docs/)
 availability, user permission, compositor behavior, global shortcuts, focus

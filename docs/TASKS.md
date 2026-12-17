@@ -162,7 +162,12 @@ Tasks are ordered by dependency. Each implementation task should include focused
   `go build ./...` and `git diff --check` passed. The pinned GOUI README and
   X11 and freedesktop specifications were checked. Native Linux behavior was
   not tested; tasks 6.2 and 6.3 retain prototype and adapter verification.
-- [ ] 6.2 Prototype global hotkeys, tray, clipboard, focus, and paste on representative desktops.
+- [x] 6.2 Prototype global hotkeys, tray, clipboard, focus, and paste on representative desktops.
+
+  The [feasibility record](LINUX_FEASIBILITY.md) documents private Xvfb tests
+  and Xfce and Plasma X11 sessions under WSL. Both embedded the tray icon and
+  delivered paste to Mousepad. Capture attribution, other applications, native
+  hardware and GOUI integration remain unverified. No Linux support is declared.
 - [ ] 6.3 Implement and verify X11 adapter if feasibility passes.
 - [ ] 6.4 Separately investigate Wayland portals/compositor policy for shortcuts, focus, and input simulation.
 - [ ] 6.5 Only declare Wayland support for tested combinations with documented capability limits.
