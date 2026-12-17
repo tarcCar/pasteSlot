@@ -45,6 +45,9 @@ type Adapter struct {
 	barrierReply                                                      chan struct{}
 	barrierBroken                                                     bool
 	allocateWindow                                                    func() (xproto.Window, bool)
+	createPrivateWindow                                               func(xproto.Window) error
+	pendingPrivateWindow                                              xproto.Window
+	privateWindowRetired                                              bool
 	grabbed                                                           bool
 	grabGeneration                                                    uint64
 	bindings                                                          map[platform.HotkeyAction]binding

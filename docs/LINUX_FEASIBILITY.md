@@ -165,3 +165,28 @@ the Xvfb-only run and passed separately with Xfce and Plasma and Mousepad.
 
 Native hardware, browser and terminal targets, GOUI integration and full
 product acceptance remain unverified. Task 6.3 stays unchecked.
+
+## Task 6.3 — Review correction, round 3
+
+Private window creation retains its allocated ID after a confirmed X protocol
+error. An indeterminate result retires the private-window facility until the
+connection closes. No unknown window is reused or explicitly destroyed.
+
+The 2026-12-17 Windows run passed `go test -count=1 ./...`, `go build ./...`,
+changed-file `gofmt -d` and `git diff --check`. The isolated Linux lab passed
+
+```sh
+CGO_ENABLED=0 go test -count=1 ./internal/platform/linux
+CGO_ENABLED=0 go test -count=1 ./...
+CGO_ENABLED=0 go build ./...
+CGO_ENABLED=0 sh scripts/test-linux-x11-wsl.sh
+CGO_ENABLED=0 PASTESLOT_X11_DESKTOP=xfce PASTESLOT_X11_ADAPTER_ONLY=1 sh scripts/test-linux-x11-wsl.sh
+CGO_ENABLED=0 PASTESLOT_X11_DESKTOP=plasma PASTESLOT_X11_ADAPTER_ONLY=1 sh scripts/test-linux-x11-wsl.sh
+```
+
+The private Xvfb suite exercised 50 confirmed creation failures for each
+caller under a two-ID budget, recovery with the retained IDs, and ambiguous
+creation results that retired the facility without destroying an unknown
+window. Desktop checks passed separately in Xfce and Plasma. Native hardware,
+browser and terminal targets, GOUI integration and full acceptance remain
+unverified. Task 6.3 stays unchecked.

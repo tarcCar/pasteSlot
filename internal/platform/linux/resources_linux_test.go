@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"io"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -128,9 +129,7 @@ func TestPrivateBoundedResources(t *testing.T) {
 		if err != nil {
 			return 0, false
 		}
-		err = xproto.CreateWindowChecked(p.c, 0, w, p.root, 0, 0, 1, 1, 0, xproto.WindowClassInputOnly, 0,
-			xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange}).Check()
-		return w, err == nil
+		return w, true
 	}
 	if xproto.SetSelectionOwnerChecked(f.c, f.w, f.a.clipboard, 0).Check() != nil {
 		t.Fatal("owner unavailable")
@@ -418,5 +417,142 @@ func TestPrivateTrayResourceReuse(t *testing.T) {
 	waitState(t, func() bool { return status.Status().State == platform.TrayAvailable })
 	if ids.Load() != 2 {
 		t.Fatal("tray window budget exceeded")
+	}
+}
+
+func TestPrivateWindowCreationFailureBudget(t *testing.T) {
+	p, err := newAdapter(privateConn(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	var allocations, creations int
+	var pending xproto.Window
+	fail := true
+	p.allocateWindow = func() (xproto.Window, bool) {
+		allocations++
+		if allocations > 2 {
+			return 0, false
+		}
+		w, err := xproto.NewWindowId(p.c)
+		return w, err == nil
+	}
+	p.createPrivateWindow = func(w xproto.Window) error {
+		creations++
+		if pending != 0 && pending != w {
+			t.Fatal("failed ID was discarded")
+		}
+		pending = w
+		if fail {
+			// A checked request with an invalid parent returns a confirmed
+			// protocol error without creating the allocated window.
+			return xproto.CreateWindowChecked(p.c, 0, w, 0, 0, 0, 1, 1, 0, xproto.WindowClassInputOnly, 0,
+				xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange}).Check()
+		}
+		return p.createPrivateWindowOnServer(w)
+	}
+	for i := 0; i < 50; i++ {
+		if p.barrier(context.Background()) {
+			t.Fatal("failed barrier accepted")
+		}
+	}
+	if allocations != 1 || creations != 50 || p.barrierWindow != 0 || len(p.requests) != 0 || p.privateWindowRetired {
+		t.Fatal("failed barrier allocation accounting incorrect")
+	}
+	fail = false
+	if !p.barrier(context.Background()) || p.barrierWindow != pending || allocations != 1 || p.pendingPrivateWindow != 0 {
+		t.Fatal("barrier did not recover with retained ID")
+	}
+	pending = 0
+	fail = true
+	for i := 0; i < 50; i++ {
+		p.mu.Lock()
+		slot := p.acquireRequestLocked(p.a.clipboard, p.a.utf8)
+		p.mu.Unlock()
+		if slot != nil {
+			t.Fatal("failed requestor entered pool")
+		}
+	}
+	if allocations != 2 || creations != 101 || len(p.requests) != 0 || p.privateWindowRetired {
+		t.Fatal("failed requestor allocation accounting incorrect")
+	}
+	fail = false
+	p.mu.Lock()
+	slot := p.acquireRequestLocked(p.a.clipboard, p.a.utf8)
+	p.mu.Unlock()
+	if slot == nil || slot.window != pending || allocations != 2 || p.pendingPrivateWindow != 0 {
+		t.Fatal("requestor did not recover with retained ID")
+	}
+}
+
+func TestPrivateWindowAmbiguousCreationRetiresFacility(t *testing.T) {
+	for _, useBarrier := range []bool{true, false} {
+		name := "requestor"
+		if useBarrier {
+			name = "barrier"
+		}
+		t.Run(name, func(t *testing.T) {
+			observer := privateConn(t)
+			defer observer.Close()
+			p, err := newAdapter(privateConn(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			var allocations, creations int
+			var unknown xproto.Window
+			p.allocateWindow = func() (xproto.Window, bool) {
+				allocations++
+				if allocations > 1 {
+					return 0, false
+				}
+				w, err := xproto.NewWindowId(p.c)
+				return w, err == nil
+			}
+			p.createPrivateWindow = func(w xproto.Window) error {
+				creations++
+				unknown = w
+				if err := p.createPrivateWindowOnServer(w); err != nil {
+					t.Fatal(err)
+				}
+				// Model a connection failure after the server may have created
+				// the window, before the client can establish the result.
+				return io.EOF
+			}
+			for i := 0; i < 50; i++ {
+				if useBarrier {
+					if p.barrier(context.Background()) {
+						t.Fatal("ambiguous barrier accepted")
+					}
+				} else {
+					p.mu.Lock()
+					slot := p.acquireRequestLocked(p.a.clipboard, p.a.utf8)
+					p.mu.Unlock()
+					if slot != nil {
+						t.Fatal("ambiguous requestor entered pool")
+					}
+				}
+			}
+			// Both callers share the retired facility.
+			if p.barrier(context.Background()) {
+				t.Fatal("retired barrier reused")
+			}
+			p.mu.Lock()
+			slot := p.acquireRequestLocked(p.a.clipboard, p.a.utf8)
+			p.mu.Unlock()
+			if slot != nil || allocations != 1 || creations != 1 || !p.privateWindowRetired || p.barrierWindow != 0 || len(p.requests) != 0 {
+				t.Fatal("ambiguous creation retried")
+			}
+			if _, err := xproto.GetWindowAttributes(observer, unknown).Reply(); err != nil {
+				t.Fatal("unknown window was destroyed")
+			}
+			if err := p.Close(); err != nil {
+				t.Fatal(err)
+			}
+			waitState(t, func() bool {
+				_, err := xproto.GetWindowAttributes(observer, unknown).Reply()
+				return err != nil
+			})
+		})
 	}
 }

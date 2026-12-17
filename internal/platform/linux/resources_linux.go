@@ -4,6 +4,7 @@ package linux
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
@@ -20,15 +21,49 @@ type requestSlot struct {
 	selection, target                        xproto.Atom
 }
 
+// createPrivateWindowOnServer returns the checked protocol result.
+func (p *Adapter) createPrivateWindowOnServer(w xproto.Window) error {
+	return xproto.CreateWindowChecked(p.c, 0, w, p.root, 0, 0, 1, 1, 0, xproto.WindowClassInputOnly, 0,
+		xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange}).Check()
+}
+
+// newPrivateWindowLocked retains the allocated ID after a confirmed protocol
+// error. An indeterminate result may have created the window, so the facility
+// is retired rather than retrying or destroying an unknown resource.
 func (p *Adapter) newPrivateWindowLocked() (xproto.Window, bool) {
-	if p.allocateWindow != nil {
-		return p.allocateWindow()
-	}
-	w, err := xproto.NewWindowId(p.c)
-	if err != nil || xproto.CreateWindowChecked(p.c, 0, w, p.root, 0, 0, 1, 1, 0, xproto.WindowClassInputOnly, 0,
-		xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange}).Check() != nil {
+	if p.privateWindowRetired {
 		return 0, false
 	}
+	if p.pendingPrivateWindow == 0 {
+		var w xproto.Window
+		var ok bool
+		if p.allocateWindow != nil {
+			w, ok = p.allocateWindow()
+		} else {
+			var err error
+			w, err = xproto.NewWindowId(p.c)
+			ok = err == nil
+		}
+		if !ok || w == 0 {
+			p.privateWindowRetired = true
+			return 0, false
+		}
+		p.pendingPrivateWindow = w
+	}
+	w := p.pendingPrivateWindow
+	create := p.createPrivateWindow
+	if create == nil {
+		create = p.createPrivateWindowOnServer
+	}
+	if err := create(w); err != nil {
+		var protocolErr xgb.Error
+		if !errors.As(err, &protocolErr) {
+			p.privateWindowRetired = true
+			p.pendingPrivateWindow = 0
+		}
+		return 0, false
+	}
+	p.pendingPrivateWindow = 0
 	return w, true
 }
 
