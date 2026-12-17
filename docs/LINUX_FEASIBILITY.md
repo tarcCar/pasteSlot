@@ -44,3 +44,50 @@ CGO_ENABLED=0 PASTESLOT_X11_DESKTOP=plasma sh scripts/test-linux-x11-wsl.sh
 ```
 
 All five commands passed in the lab. Windows/amd64 also passed `go test -count=1 ./...`, `go build ./...` and a CGO-disabled Linux/amd64 probe cross-build. The scripts use synthetic data and do not connect to the user's desktop clipboard. Task 6.3 retains adapter and native acceptance verification.
+
+## Task 6.3 — X11 adapter verification
+
+The experimental adapter in `internal/platform/linux` implements configured
+global grabs, foreground tokens, XEmbed tray actions and bounded clipboard
+paste. It uses the existing XGB v1.3.1 dependency. It accepts only local X11
+displays and declines Wayland/XWayland. No Linux product entry point is wired.
+
+An X11 selection owner does not authenticate the copy writer. Selected-text
+capture therefore reports unsupported before requesting a copy, including when
+replacement consent is supplied. Paste accepts an empty clipboard or a
+reproducible UTF-8 selection advertising only TARGETS and UTF8_STRING. Other
+formats and transfers above 64 KiB are declined before replacement. Transfers
+are bounded and ownership is checked before replacement and restoration.
+
+For an external previous owner, the adapter reoffers the previous UTF-8 text
+while running, but reports ClipboardRestored=false because the original owner
+cannot be restored. Reoffered data can disappear on exit. Empty or
+adapter-owned selections can be restored if ownership remains unchanged.
+XTEST submission reports ambiguous delivery. A new clipboard owner is left
+untouched. These limits apply even when a tested editor received the text.
+
+### Verification environment and results
+
+The 2026-12-17 run used Ubuntu 24.04 x86-64 under WSL2, Go 1.26.5,
+private authenticated Xvfb with TCP disabled, and isolated D-Bus sessions.
+The desktop tests used Xfce and KDE Plasma X11 with Mousepad. The lab uses
+synthetic text and a separate temporary home. The test scripts verify the
+private server before sending input.
+
+- `CGO_ENABLED=0 go test -count=1 ./...` and `CGO_ENABLED=0 go build ./...` passed.
+- `CGO_ENABLED=0 sh scripts/test-linux-x11-wsl.sh` passed. Adapter tests covered
+  grab conflicts and release, held modifiers, cancellation, changed focus,
+  bounded incremental transfers, unsupported formats, changed owners,
+  reoffering, tray host loss and redocking, menu cancellation and Quit.
+- `CGO_ENABLED=0 PASTESLOT_X11_DESKTOP=xfce PASTESLOT_X11_ADAPTER_ONLY=1 sh scripts/test-linux-x11-wsl.sh`
+  and the equivalent `plasma` command passed. Both embedded the icon and
+  delivered synthetic text to Mousepad, verified by an explicit copy.
+  The desktop runs use separate sessions to avoid clipboard-manager state
+  crossing between the prototype and adapter tests.
+- Windows/amd64 `go test -count=1 ./...`, `go build ./...`, Linux/amd64
+  CGO-disabled adapter cross-build, changed-file `gofmt -d` and
+  `git diff --check` passed.
+
+Native Linux hardware, browser and terminal targets, GOUI integration,
+selected-text attribution and full product acceptance remain unverified.
+These results do not establish Linux or Wayland product support.

@@ -1,0 +1,312 @@
+//go:build linux
+
+package linux
+
+import (
+	"context"
+	"encoding/binary"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jezek/xgb"
+	"github.com/jezek/xgb/xproto"
+
+	"pasteslot/internal/platform"
+)
+
+const maxSelectionBytes = 64 * 1024
+
+type atoms struct {
+	clipboard, targets, utf8, incr, property, atom xproto.Atom
+	tray, trayOpcode, xembedInfo, active, pid      xproto.Atom
+}
+
+func intern(c *xgb.Conn, name string) (xproto.Atom, bool) {
+	r, err := xproto.InternAtom(c, false, uint16(len(name)), name).Reply()
+	if err != nil || r == nil || r.Atom == 0 {
+		return 0, false
+	}
+	return r.Atom, true
+}
+func makeAtoms(c *xgb.Conn) (atoms, bool) {
+	a := atoms{atom: xproto.AtomAtom}
+	names := []struct {
+		name string
+		out  *xproto.Atom
+	}{
+		{"CLIPBOARD", &a.clipboard}, {"TARGETS", &a.targets}, {"UTF8_STRING", &a.utf8}, {"INCR", &a.incr},
+		{"PASTESLOT_SELECTION", &a.property}, {"_NET_SYSTEM_TRAY_S" + itoa(c.DefaultScreen), &a.tray},
+		{"_NET_SYSTEM_TRAY_OPCODE", &a.trayOpcode}, {"_XEMBED_INFO", &a.xembedInfo},
+		{"_NET_ACTIVE_WINDOW", &a.active}, {"_NET_WM_PID", &a.pid},
+	}
+	for _, n := range names {
+		v, ok := intern(c, n.name)
+		if !ok {
+			return atoms{}, false
+		}
+		*n.out = v
+	}
+	return a, true
+}
+func selectionOwner(c *xgb.Conn, a xproto.Atom) (xproto.Window, error) {
+	r, err := xproto.GetSelectionOwner(c, a).Reply()
+	if err != nil || r == nil {
+		return 0, platform.ErrFailed
+	}
+	return r.Owner, nil
+}
+func safeTargets(data []byte, targets, utf xproto.Atom) bool {
+	if len(data)%4 != 0 || len(data) == 0 {
+		return false
+	}
+	seen := false
+	for i := 0; i < len(data); i += 4 {
+		switch xproto.Atom(binary.LittleEndian.Uint32(data[i:])) {
+		case targets:
+		case utf:
+			seen = true
+		default:
+			return false
+		}
+	}
+	return seen
+}
+
+type snapshot struct {
+	owner xproto.Window
+	text  []byte
+}
+type property struct {
+	kind   xproto.Atom
+	format byte
+	data   []byte
+}
+
+func readProperty(c *xgb.Conn, w xproto.Window, a xproto.Atom, remove bool) (property, bool) {
+	r, err := xproto.GetProperty(c, remove, w, a, xproto.GetPropertyTypeAny, 0, maxSelectionBytes/4).Reply()
+	if err != nil || r == nil || r.BytesAfter != 0 || len(r.Value) > maxSelectionBytes {
+		return property{}, false
+	}
+	return property{r.Type, r.Format, r.Value}, true
+}
+func (p *Adapter) routeRequestLocked(ev xgb.Event) {
+	var w xproto.Window
+	switch e := ev.(type) {
+	case xproto.SelectionNotifyEvent:
+		w = e.Requestor
+	case xproto.PropertyNotifyEvent:
+		w = e.Window
+	default:
+		return
+	}
+	if ch := p.requests[w]; ch != nil {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+func (p *Adapter) readSelection(ctx context.Context, selection, target xproto.Atom) (property, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	p.mu.Lock()
+	if p.closed || p.dead {
+		p.mu.Unlock()
+		return property{}, false
+	}
+	owner, err := selectionOwner(p.c, selection)
+	if err != nil || owner == 0 {
+		p.mu.Unlock()
+		return property{}, false
+	}
+	w, err := xproto.NewWindowId(p.c)
+	if err != nil || xproto.CreateWindowChecked(p.c, 0, w, p.root, 0, 0, 1, 1, 0, xproto.WindowClassInputOnly, 0, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange}).Check() != nil {
+		p.mu.Unlock()
+		return property{}, false
+	}
+	ch := make(chan xgb.Event, 128)
+	p.requests[w] = ch
+	err = xproto.ConvertSelectionChecked(p.c, w, selection, target, p.a.property, 0).Check()
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		delete(p.requests, w)
+		if !p.closed && !p.dead {
+			_ = xproto.DestroyWindowChecked(p.c, w).Check()
+		}
+		p.mu.Unlock()
+	}()
+	if err != nil {
+		return property{}, false
+	}
+	incremental := false
+	var result property
+	for {
+		select {
+		case <-ctx.Done():
+			return property{}, false
+		case <-p.done:
+			return property{}, false
+		case ev := <-ch:
+			switch e := ev.(type) {
+			case xproto.SelectionNotifyEvent:
+				if e.Selection != selection || e.Target != target || e.Requestor != w {
+					continue
+				}
+				if e.Property != p.a.property || incremental {
+					return property{}, false
+				}
+				v, ok := readProperty(p.c, w, p.a.property, false)
+				if !ok {
+					return property{}, false
+				}
+				if v.kind == p.a.incr {
+					if v.format != 32 || len(v.data) != 4 || binary.LittleEndian.Uint32(v.data) > maxSelectionBytes {
+						return property{}, false
+					}
+					incremental = true
+					if xproto.DeletePropertyChecked(p.c, w, p.a.property).Check() != nil {
+						return property{}, false
+					}
+					continue
+				}
+				current, err := selectionOwner(p.c, selection)
+				return v, err == nil && current == owner && v.kind != 0
+			case xproto.PropertyNotifyEvent:
+				if !incremental || e.Window != w || e.Atom != p.a.property || e.State != xproto.PropertyNewValue {
+					continue
+				}
+				v, ok := readProperty(p.c, w, p.a.property, true)
+				if !ok {
+					return property{}, false
+				}
+				if v.kind == 0 {
+					continue
+				}
+				expected := target
+				if target == p.a.targets {
+					expected = p.a.atom
+				}
+				if v.kind != expected || (v.format != 8 && v.format != 32) || result.kind != 0 && (result.kind != v.kind || result.format != v.format) {
+					return property{}, false
+				}
+				result.kind, result.format = v.kind, v.format
+				if len(v.data) == 0 {
+					current, err := selectionOwner(p.c, selection)
+					return result, err == nil && current == owner
+				}
+				if len(v.data) > maxSelectionBytes-len(result.data) {
+					return property{}, false
+				}
+				result.data = append(result.data, v.data...)
+			}
+		}
+	}
+}
+func (p *Adapter) snapshot(ctx context.Context) (snapshot, error) {
+	fail := func() (snapshot, error) {
+		if err := contextError(ctx, platform.CapabilityPaste, "snapshot"); err != nil {
+			return snapshot{}, err
+		}
+		return snapshot{}, failure(platform.CapabilityPaste, "snapshot", platform.FailureClipboardNotPreservable)
+	}
+	p.mu.Lock()
+	owner, err := selectionOwner(p.c, p.a.clipboard)
+	if err != nil || p.closed || p.dead {
+		p.mu.Unlock()
+		return fail()
+	}
+	if owner == 0 {
+		p.mu.Unlock()
+		return snapshot{}, nil
+	}
+	if owner == p.window && p.owns {
+		s := snapshot{owner: owner, text: append([]byte(nil), p.serving...)}
+		p.mu.Unlock()
+		return s, nil
+	}
+	p.mu.Unlock()
+	t, ok := p.readSelection(ctx, p.a.clipboard, p.a.targets)
+	if !ok || t.kind != p.a.atom || t.format != 32 || !safeTargets(t.data, p.a.targets, p.a.utf8) {
+		return fail()
+	}
+	v, ok := p.readSelection(ctx, p.a.clipboard, p.a.utf8)
+	if !ok || v.kind != p.a.utf8 || v.format != 8 || !utf8.Valid(v.data) {
+		return fail()
+	}
+	p.mu.Lock()
+	current, err := selectionOwner(p.c, p.a.clipboard)
+	p.mu.Unlock()
+	if err != nil || current != owner {
+		return fail()
+	}
+	return snapshot{owner: owner, text: v.data}, nil
+}
+
+// claimSelection serializes the ownership check and change at the X server.
+// No client round trips or waits occur while the server is grabbed other than
+// the ownership requests themselves.
+func claimSelection(c *xgb.Conn, w xproto.Window, a xproto.Atom, expected xproto.Window) bool {
+	if xproto.GrabServerChecked(c).Check() != nil {
+		return false
+	}
+	defer xproto.UngrabServer(c)
+	owner, err := selectionOwner(c, a)
+	if err != nil || owner != expected {
+		return false
+	}
+	if xproto.SetSelectionOwnerChecked(c, w, a, 0).Check() != nil {
+		return false
+	}
+	owner, err = selectionOwner(c, a)
+	return err == nil && owner == w
+}
+func (p *Adapter) restoreSelectionLocked(s snapshot) bool {
+	if p.closed || p.dead || !p.owns {
+		return false
+	}
+	owner, err := selectionOwner(p.c, p.a.clipboard)
+	if err != nil || owner != p.window {
+		p.owns = false
+		p.serving = nil
+		return false
+	}
+	if s.owner == 0 {
+		if !claimSelection(p.c, 0, p.a.clipboard, p.window) {
+			return false
+		}
+		p.owns = false
+		p.serving = nil
+		return true
+	}
+	// The original owner cannot be restored. Reoffer its supported text
+	// while this adapter remains alive, provided ownership is still ours.
+	p.serving = append([]byte(nil), s.text...)
+	return s.owner == p.window
+}
+func (p *Adapter) serveLocked(e xproto.SelectionRequestEvent) {
+	prop := e.Property
+	if prop == 0 {
+		prop = e.Target
+	}
+	var err error
+	switch e.Target {
+	case p.a.targets:
+		data := make([]byte, 8)
+		binary.LittleEndian.PutUint32(data, uint32(p.a.targets))
+		binary.LittleEndian.PutUint32(data[4:], uint32(p.a.utf8))
+		err = xproto.ChangePropertyChecked(p.c, xproto.PropModeReplace, e.Requestor, prop, p.a.atom, 32, 2, data).Check()
+	case p.a.utf8:
+		err = xproto.ChangePropertyChecked(p.c, xproto.PropModeReplace, e.Requestor, prop, p.a.utf8, 8, uint32(len(p.serving)), p.serving).Check()
+	default:
+		err = platform.ErrUnsupported
+	}
+	if err != nil {
+		prop = 0
+	}
+	reply := xproto.SelectionNotifyEvent{Time: e.Time, Requestor: e.Requestor, Selection: e.Selection, Target: e.Target, Property: prop}
+	_ = xproto.SendEventChecked(p.c, false, e.Requestor, 0, string(reply.Bytes())).Check()
+}
