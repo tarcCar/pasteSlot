@@ -180,7 +180,16 @@ Tasks are ordered by dependency. Each implementation task should include focused
   Linux hardware is unavailable. Native hardware, browser/terminal targets,
   GOUI integration and full product acceptance remain unverified. This closure
   does not establish Linux or Wayland product support.
-- [ ] 6.4 Separately investigate Wayland portals/compositor policy for shortcuts, focus, and input simulation.
+- [x] 6.4 Separately investigate Wayland portals/compositor policy for shortcuts, focus, and input simulation.
+
+  The [Wayland feasibility record](LINUX_FEASIBILITY.md#task-64--wayland-feasibility)
+  compares the portal protocols and tagged GNOME/KDE backend sources with the
+  wlr backend scope. It records consent, focus, input and clipboard limits and
+  a separate 6.5 test matrix. This is source research only. Native Wayland and
+  XWayland permissions, focus, delivery, save and tray behavior remain untested.
+  No product support is declared. Windows/amd64 `go test -count=1 ./...`,
+  `go build ./...` and `git diff --check` passed.
+
 - [ ] 6.5 Only declare Wayland support for tested combinations with documented capability limits.
 
 ## Definition of done

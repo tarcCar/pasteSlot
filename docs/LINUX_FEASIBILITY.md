@@ -198,3 +198,70 @@ unavailable. The isolated WSL Xvfb, Xfce and Plasma checks passed. Native
 hardware, browser and terminal targets, GOUI integration and full product
 acceptance remain unverified. This closure does not establish Linux, XWayland
 or Wayland product support.
+
+## Task 6.4 — Wayland feasibility
+
+This is a source review dated 2026-12-17. No native Wayland portal session,
+permission dialog, shortcut, focus transition or paste was exercised. The
+existing isolated X11 tests do not cover Wayland or XWayland. No Wayland
+combination is supported by this investigation.
+
+### Protocol and policy findings
+
+| Capability | Candidate and limits |
+| --- | --- |
+| Global shortcuts | [GlobalShortcuts](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html) v2 creates an application-bound session. BindShortcuts can be attempted once per session. The preferred trigger is a suggestion and the user may bind fewer shortcuts. Use returned IDs and trigger descriptions, Activated/Deactivated and ShortcutsChanged. ConfigureShortcuts requires v2. Recreate a session for changed bindings when needed, and report denied or missing bindings. Check the installed interface version. |
+| Focus | [XDG activation](https://wayland.app/protocols/xdg-activation-v1) requests activation of a surface using a token. The compositor can reject a token, including one lacking a suitable recent input serial. A shortcut activation may provide an activation token for the app window. There is no portable portal operation here to identify and restore an arbitrary prior application's focused surface. Closing a popup does not guarantee the original target receives focus. |
+| Input | [RemoteDesktop](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html) creates a session, selects device types and starts it with user-controlled permission. Check the granted keyboard bit. With v2, ConnectToEIS provides an [EI](https://libinput.pages.freedesktop.org/libei/) connection when available. After connecting, send input exclusively through EI. The portal also documents D-Bus NotifyKeyboard methods. Neither submission path proves delivery to the intended application. Permission may be revoked or the session closed. Avoid input before a valid grant and target assurance. |
+| Clipboard and save | [Clipboard](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Clipboard.html) extends compatible RemoteDesktop or InputCapture sessions. RequestClipboard must precede session start; check clipboard_enabled in the start response. MIME transfers use file descriptors and asynchronous ownership signals. An ownership change does not authenticate the writer or prove a fresh selection from the intended application. No safe selected-text capture or universal restoration is established. Fail before requesting copy until attribution is demonstrated. Bound transfers and preserve or explicitly disclose loss of prior formats and ownership. |
+| Input capture | [InputCapture](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.InputCapture.html) lets the compositor activate capture, currently using pointer barriers. It cannot be activated immediately by the client and is not a global shortcut registrar or a paste mechanism. |
+| UI and tray | [GOUI v0.8.2](https://github.com/golang-gui/goui/blob/v0.8.2/README.md#platforms-and-dependencies) requires X11 on Linux and XWayland in Wayland sessions. Native Wayland rendering is not established. Validate window lifecycle and focus under XWayland independently. Tray hosting and menu behavior need separate StatusNotifierItem or other desktop integration validation. XEmbed results do not transfer automatically. |
+
+The [shortcuts specification](https://specifications.freedesktop.org/shortcuts/latest/)
+describes preferred trigger syntax using XKB key names. A portal backend and
+its compositor determine what is actually available. Discover the session bus
+interface and version before requesting a session. Handle request cancellation,
+denial, missing interfaces, session closure and changes without silently
+claiming a binding. Avoid retaining activation or restore tokens longer than
+needed. Do not request remote input or clipboard access without explicit user
+action. The product must not monitor the clipboard.
+
+### Backend source comparison
+
+The following are source observations. Distribution packaging, desktop identity,
+portal routing, compositor version and policy can change runtime behavior.
+
+| Candidate | Source evidence | Runtime status |
+| --- | --- | --- |
+| GNOME | [GNOME portal 48.0 GlobalShortcuts](https://github.com/GNOME/xdg-desktop-portal-gnome/blob/48.0/src/globalshortcuts.c) uses GNOME Shell accelerator methods and exposes backend version 1. [RemoteDesktop](https://github.com/GNOME/xdg-desktop-portal-gnome/blob/48.0/src/remotedesktop.c) uses Mutter remote desktop and clipboard integration. | Untested on GNOME Wayland. Version 2 shortcut configuration cannot be inferred from this backend. |
+| KDE Plasma | [KDE portal 6.3.0 GlobalShortcuts](https://github.com/KDE/xdg-desktop-portal-kde/blob/v6.3.0/src/globalshortcuts.cpp) exposes backend version 1 and maps actions through KDE shortcut facilities. [RemoteDesktop](https://github.com/KDE/xdg-desktop-portal-kde/blob/v6.3.0/src/remotedesktop.cpp) depends on KWin integration and session policy. | Untested on Plasma Wayland. Check available devices and clipboard permission at runtime. |
+| wlroots / Sway | The [wlr backend README](https://github.com/emersion/xdg-desktop-portal-wlr) lists Screenshot and ScreenCast. Other interfaces require another configured backend or a separate compositor-specific solution. | Untested. wlr alone does not provide GlobalShortcuts or RemoteDesktop. |
+
+### Task 6.5 validation matrix
+
+These are proposed test combinations. Record actual distribution, compositor,
+portal frontend/backend and version, session type, keyboard layout, GOUI
+backend and permission state for every run. No row currently has a passing
+native result.
+
+| Session candidate | Version to record | Status |
+| --- | --- | --- |
+| GNOME Wayland | GNOME Shell, Mutter, xdg-desktop-portal-gnome, portal frontend | Untested |
+| KDE Plasma Wayland | Plasma, KWin, xdg-desktop-portal-kde, portal frontend | Untested |
+| Sway or another wlroots compositor | Compositor, wlr backend, any additional backend, portal frontend | Untested |
+| XWayland within each candidate | XWayland and GOUI versions, compositor and portal versions | Untested separately |
+
+In an isolated session, explicitly grant or deny each requested permission.
+Using synthetic text and a disposable configuration, test default and alternate
+shortcut bindings, conflicts, rebinding, cancellation and session loss. Check
+that popup focus and Escape leave the target unchanged, then verify paste in an
+editor, browser field and terminal. Exercise focus changes during the popup,
+keyboard layouts and delayed clipboard reads. Test save only after independent
+fresh writer attribution is proven, including no selection, denial, changed
+ownership and overwrite cancellation. Verify clipboard formats and restoration
+with synthetic fixtures and confirm unsupported cases fail before mutation.
+Check tray availability and Quit separately. Record observed delivery and
+restoration independently of input submission. Stop on unsafe or unverifiable
+operations. Declare support only for combinations with documented passing
+acceptance evidence and explicit capability limits. No permission requests or
+runtime tests were performed for this source review.

@@ -254,3 +254,20 @@ host destroys or replaces the icon. A failed fence prevents unsafe reuse.
 The owner closed task 6.3 with native hardware verification outstanding because
 no Linux hardware is available. The closure does not establish Linux product
 support. Native application and GOUI acceptance remain unverified.
+
+### Wayland feasibility boundary
+
+[Task 6.4](LINUX_FEASIBILITY.md#task-64--wayland-feasibility) records a
+source-only investigation. GlobalShortcuts is a session-based, user-controlled
+binding mechanism. RemoteDesktop with a granted keyboard device may permit
+input, and its optional Clipboard integration requires a separate grant.
+Neither input submission nor clipboard ownership identifies the intended
+application or confirms delivery. XDG activation tokens are subject to
+compositor policy and cannot provide a portable arbitrary-window restore.
+Require independent target and copy-writer evidence before implementing
+these operations. Report unsupported and denied capabilities explicitly.
+
+GOUI v0.8.2 uses X11 through XWayland in a Wayland session. The experimental
+X11 adapter rejects that session. Native Wayland rendering, XWayland window
+lifecycle, tray hosting and portal routing each need separate validation.
+Task 6.5 owns the tested support decision.

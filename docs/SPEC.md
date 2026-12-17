@@ -203,3 +203,12 @@ XWayland and full native Linux product acceptance remain unverified.
 The owner closed task 6.3 on 2026-12-17 with native hardware verification
 outstanding because no Linux hardware is available. This closure does not
 establish Linux or Wayland product support.
+
+### Wayland investigation boundary
+
+The [Wayland feasibility record](LINUX_FEASIBILITY.md#task-64--wayland-feasibility)
+compares portal and compositor capabilities. Shortcut bindings and input
+permission are controlled by the desktop and user. Focus restoration, clipboard
+preservation and copy attribution remain unverified. GOUI requires XWayland
+on Wayland sessions. No native Wayland or XWayland product support is declared.
+Task 6.5 requires evidence for each tested combination and its limits.
