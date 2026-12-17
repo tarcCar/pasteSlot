@@ -180,8 +180,9 @@ under WSL. The [feasibility record](LINUX_FEASIBILITY.md) lists commands,
 versions and limitations. The probe uses X11 key grabs, XTEST, XFixes and XEmbed.
 Keep platform integration separate from GOUI. X11 selection ownership alone
 cannot prove the source process. Require fresh target-attributed evidence for
-capture. Verify application behavior and native hardware for task 6.3, and
-keep XWayland and native Wayland validation separate. The
+capture. The owner closed task 6.3 with native hardware verification outstanding
+because no Linux hardware is available. Verify native behavior before claiming
+Linux support, and keep XWayland and native Wayland validation separate. The
 [architecture](ARCHITECTURE.md#linux) records the protocols and limits.
 
 ### X11 adapter verification

@@ -250,3 +250,7 @@ growth. Cancelled requestors remain quarantined until their responses finish
 and a fence drains earlier events. An unresponsive owner can exhaust the pool.
 Tray menus retain their window, and icon IDs are reused after a fence when the
 host destroys or replaces the icon. A failed fence prevents unsafe reuse.
+
+The owner closed task 6.3 with native hardware verification outstanding because
+no Linux hardware is available. The closure does not establish Linux product
+support. Native application and GOUI acceptance remain unverified.

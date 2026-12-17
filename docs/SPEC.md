@@ -199,3 +199,7 @@ reoffered while the adapter runs, with incomplete restoration reported.
 Input submission leaves delivery unconfirmed. Selected-text capture is
 unsupported until the copy writer can be independently verified. Wayland,
 XWayland and full native Linux product acceptance remain unverified.
+
+The owner closed task 6.3 on 2026-12-17 with native hardware verification
+outstanding because no Linux hardware is available. This closure does not
+establish Linux or Wayland product support.

@@ -190,3 +190,11 @@ creation results that retired the facility without destroying an unknown
 window. Desktop checks passed separately in Xfce and Plasma. Native hardware,
 browser and terminal targets, GOUI integration and full acceptance remain
 unverified. Task 6.3 stays unchecked.
+
+## Owner closure for task 6.3
+
+On 2026-12-17 the owner directed closing 6.3 because native Linux hardware is
+unavailable. The isolated WSL Xvfb, Xfce and Plasma checks passed. Native
+hardware, browser and terminal targets, GOUI integration and full product
+acceptance remain unverified. This closure does not establish Linux, XWayland
+or Wayland product support.
