@@ -216,3 +216,14 @@ Fence queued notifications before resubscribing. Retain a cancelled requestor
 until its response and any INCR transfer finish. Fence events before reuse.
 If the fence fails or the pool is exhausted, decline safely. Keep tray IDs
 bounded and fence earlier events before recreating a destroyed icon.
+
+### Wayland investigation
+
+The [feasibility record](LINUX_FEASIBILITY.md#task-64--wayland-feasibility)
+separates portal protocol evidence from compositor runtime validation.
+Discover interface versions and actual grants, bind once per session, and
+handle cancellation and session closure. Keep activation tokens transient.
+A portal clipboard ownership change cannot authenticate a copy writer.
+Keep the X11 session guard in place until a separately validated Wayland
+integration exists. GOUI v0.8.2 requires XWayland for Linux UI on Wayland.
+Use isolated sessions and synthetic data for the task 6.5 matrix.
