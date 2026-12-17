@@ -74,6 +74,7 @@ func safeTargets(data []byte, targets, utf xproto.Atom) bool {
 
 type snapshot struct {
 	owner xproto.Window
+	stamp selectionStamp
 	text  []byte
 }
 type property struct {
@@ -213,18 +214,17 @@ func (p *Adapter) snapshot(ctx context.Context) (snapshot, error) {
 		}
 		return snapshot{}, failure(platform.CapabilityPaste, "snapshot", platform.FailureClipboardNotPreservable)
 	}
-	p.mu.Lock()
-	owner, err := selectionOwner(p.c, p.a.clipboard)
-	if err != nil || p.closed || p.dead {
-		p.mu.Unlock()
+	stamp, ok := p.stamp(ctx)
+	if !ok {
 		return fail()
 	}
-	if owner == 0 {
-		p.mu.Unlock()
-		return snapshot{}, nil
+	s := snapshot{owner: stamp.owner, stamp: stamp}
+	if stamp.owner == 0 {
+		return s, nil
 	}
-	if owner == p.window && p.owns {
-		s := snapshot{owner: owner, text: append([]byte(nil), p.serving...)}
+	p.mu.Lock()
+	if stamp.owner == p.window && p.owns {
+		s.text = append([]byte(nil), p.serving...)
 		p.mu.Unlock()
 		return s, nil
 	}
@@ -237,13 +237,12 @@ func (p *Adapter) snapshot(ctx context.Context) (snapshot, error) {
 	if !ok || v.kind != p.a.utf8 || v.format != 8 || !utf8.Valid(v.data) {
 		return fail()
 	}
-	p.mu.Lock()
-	current, err := selectionOwner(p.c, p.a.clipboard)
-	p.mu.Unlock()
-	if err != nil || current != owner {
+	current, ok := p.stamp(ctx)
+	if !ok || current != stamp {
 		return fail()
 	}
-	return snapshot{owner: owner, text: v.data}, nil
+	s.text = v.data
+	return s, nil
 }
 
 // claimSelection serializes the ownership check and change at the X server.
@@ -264,27 +263,38 @@ func claimSelection(c *xgb.Conn, w xproto.Window, a xproto.Atom, expected xproto
 	owner, err = selectionOwner(c, a)
 	return err == nil && owner == w
 }
-func (p *Adapter) restoreSelectionLocked(s snapshot) bool {
-	if p.closed || p.dead || !p.owns {
+
+// restoreSelection changes state only if the exact claim is still current.
+func (p *Adapter) restoreSelection(s snapshot, claim selectionStamp) bool {
+	if xproto.GrabServerChecked(p.c).Check() != nil {
 		return false
 	}
-	owner, err := selectionOwner(p.c, p.a.clipboard)
-	if err != nil || owner != p.window {
-		p.owns = false
-		p.serving = nil
+	defer func() { _ = xproto.UngrabServerChecked(p.c).Check() }()
+	current, ok := p.stampGrabbed(context.Background())
+	if !ok || current != claim || current.owner != p.window {
 		return false
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.restoreGrabbedLocked(s)
+}
+
+// The server must be grabbed and ownership verified by the caller.
+func (p *Adapter) restoreGrabbedLocked(s snapshot) bool {
 	if s.owner == 0 {
-		if !claimSelection(p.c, 0, p.a.clipboard, p.window) {
+		if xproto.SetSelectionOwnerChecked(p.c, 0, p.a.clipboard, 0).Check() != nil {
+			return false
+		}
+		owner, err := selectionOwner(p.c, p.a.clipboard)
+		if err != nil || owner != 0 {
 			return false
 		}
 		p.owns = false
 		p.serving = nil
 		return true
 	}
-	// The original owner cannot be restored. Reoffer its supported text
-	// while this adapter remains alive, provided ownership is still ours.
 	p.serving = append([]byte(nil), s.text...)
+	p.owns = true
 	return s.owner == p.window
 }
 func (p *Adapter) serveLocked(e xproto.SelectionRequestEvent) {

@@ -174,7 +174,8 @@ Tasks are ordered by dependency. Each implementation task should include focused
   checks under WSL, including Mousepad paste and tray embedding. The
   [verification record](LINUX_FEASIBILITY.md#task-63--x11-adapter-verification)
   documents the clipboard and capture limitations. Native Linux hardware
-  verification remains open, as required by the CodeGuide. No Linux product
+  verification remains open, as required by the CodeGuide. Review corrections
+  passed the isolated regression suites. No Linux product
   support is declared.
 - [ ] 6.4 Separately investigate Wayland portals/compositor policy for shortcuts, focus, and input simulation.
 - [ ] 6.5 Only declare Wayland support for tested combinations with documented capability limits.

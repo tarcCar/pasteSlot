@@ -108,6 +108,9 @@ type testClient struct {
 	k                                 keyboard
 	pasted                            chan []byte
 	extra, stall, change, incr, steal atomic.Bool
+	text                              atomic.Value
+	delayPaste                        atomic.Int64
+	pressed                           chan struct{}
 	done                              chan struct{}
 }
 
@@ -133,6 +136,8 @@ func newClient(t *testing.T) *testClient {
 		t.Fatal("private fixture window unavailable")
 	}
 	f := &testClient{c: c, w: w, a: a, k: k, pasted: make(chan []byte, 8), done: make(chan struct{})}
+	f.pressed = make(chan struct{}, 8)
+	f.text.Store("synthetic previous")
 	go f.run()
 	return f
 }
@@ -158,7 +163,18 @@ func (f *testClient) run() {
 				if f.steal.Load() {
 					_ = xproto.SetSelectionOwnerChecked(f.c, f.w, f.a.clipboard, 0).Check()
 				} else {
-					_ = xproto.ConvertSelectionChecked(f.c, f.w, f.a.clipboard, f.a.utf8, f.a.property, 0).Check()
+					select {
+					case f.pressed <- struct{}{}:
+					default:
+					}
+					if delay := time.Duration(f.delayPaste.Load()); delay > 0 {
+						go func() {
+							time.Sleep(delay)
+							_ = xproto.ConvertSelectionChecked(f.c, f.w, f.a.clipboard, f.a.utf8, f.a.property, 0).Check()
+						}()
+					} else {
+						_ = xproto.ConvertSelectionChecked(f.c, f.w, f.a.clipboard, f.a.utf8, f.a.property, 0).Check()
+					}
 				}
 			}
 		case xproto.SelectionNotifyEvent:
@@ -217,7 +233,7 @@ func (f *testClient) run() {
 				}
 				kind, format = f.a.atom, 32
 			case f.a.utf8:
-				data = []byte("synthetic previous")
+				data = []byte(f.text.Load().(string))
 				kind, format = f.a.utf8, 8
 			default:
 				err = platform.ErrUnsupported

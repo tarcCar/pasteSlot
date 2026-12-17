@@ -91,13 +91,16 @@ func TestPrivateAdapterTrayLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	if _, err := p.Tray().Start(context.Background(), []platform.TrayAction{platform.TrayQuit}); !isFailure(err, platform.ErrUnsupported) {
-		t.Fatal("absent host accepted", err)
+	tray := p.Tray()
+	status := tray.(platform.TrayStatusSource)
+	events, err := tray.Start(context.Background(), []platform.TrayAction{platform.TrayOpenSettings, platform.TrayQuit})
+	if err != nil || status.Status().State != platform.TrayUnavailable {
+		t.Fatal("absent host status missing", err)
 	}
 	if xproto.SetSelectionOwnerChecked(f.c, f.w, f.a.tray, 0).Check() != nil {
 		t.Fatal("fixture tray unavailable")
 	}
-	events, err := p.Tray().Start(context.Background(), []platform.TrayAction{platform.TrayOpenSettings, platform.TrayQuit})
+	waitState(t, func() bool { return status.Status().State == platform.TrayAvailable })
 	if err != nil {
 		t.Fatal(err)
 	}

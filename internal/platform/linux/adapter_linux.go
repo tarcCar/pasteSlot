@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jezek/xgb"
+	"github.com/jezek/xgb/xfixes"
 	"github.com/jezek/xgb/xproto"
 	"github.com/jezek/xgb/xtest"
 
@@ -37,7 +38,9 @@ type Adapter struct {
 	opMu                                                              sync.Mutex
 	mu                                                                sync.Mutex
 	closed, hotClosed, hotStreamClosed, trayClosed, trayStarted, dead bool
-	fixes                                                             bool
+	fixes, clipWatching, clipKnown                                    bool
+	clip                                                              selectionStamp
+	barriers                                                          map[xproto.Window]chan struct{}
 	grabbed                                                           bool
 	grabGeneration                                                    uint64
 	bindings                                                          map[platform.HotkeyAction]binding
@@ -46,11 +49,12 @@ type Adapter struct {
 	hotEvents                                                         chan platform.HotkeyEvent
 	trayEvents                                                        chan platform.TrayEvent
 	tray                                                              trayState
+	trayCtl                                                           trayControl
 	changed                                                           chan struct{}
 	done                                                              chan struct{}
 	requests                                                          map[xproto.Window]chan xgb.Event
 	serving                                                           []byte
-	owns                                                              bool
+	owns, expectOwn                                                   bool
 }
 
 func failure(c platform.Capability, op string, kind platform.FailureKind) error {
@@ -132,7 +136,9 @@ func newAdapter(c *xgb.Conn) (*Adapter, error) {
 	}
 	p := &Adapter{c: c, root: screen.Root, window: w, a: at, keyboard: k, fixes: initFixes(c), bindings: make(map[platform.HotkeyAction]binding),
 		targets: make(map[platform.TargetToken]target), hotEvents: make(chan platform.HotkeyEvent, 16),
-		changed: make(chan struct{}), done: make(chan struct{}), requests: make(map[xproto.Window]chan xgb.Event)}
+		changed: make(chan struct{}), done: make(chan struct{}), requests: make(map[xproto.Window]chan xgb.Event), barriers: make(map[xproto.Window]chan struct{})}
+	p.trayCtl = newTrayControl()
+	p.clipWatching = p.watchClipboard()
 	go p.events()
 	return p, nil
 }
@@ -204,12 +210,13 @@ func (p *Adapter) events() {
 			if e.Selection == p.a.clipboard && e.Owner == p.window && p.owns {
 				p.serveLocked(e)
 			}
-		case xproto.SelectionClearEvent:
-			if e.Selection == p.a.clipboard {
-				p.owns = false
-				p.serving = nil
-			}
+		case xfixes.SelectionNotifyEvent:
+			p.selectionEventLocked(e)
+			p.trayEventLocked(ev)
 		default:
+			if e, ok := ev.(xproto.PropertyNotifyEvent); ok {
+				p.barrierEventLocked(e)
+			}
 			p.routeRequestLocked(ev)
 			p.trayEventLocked(ev)
 		}
@@ -218,6 +225,10 @@ func (p *Adapter) events() {
 }
 
 func (p *Adapter) closeStreamsLocked() {
+	if p.dead {
+		p.cancelTrayRetryLocked()
+		p.finishTrayStatusLocked(platform.TrayFailed, platform.FailureFailed)
+	}
 	if !p.hotStreamClosed {
 		close(p.hotEvents)
 		p.hotStreamClosed = true
@@ -518,36 +529,20 @@ func (p *Adapter) PasteText(ctx context.Context, token platform.TargetToken, tex
 	if err := contextError(ctx, platform.CapabilityPaste, "paste"); err != nil {
 		return result, err
 	}
-	p.mu.Lock()
-	t, ok := p.targetLocked(token)
-	focus, fe := xproto.GetInputFocus(p.c).Reply()
-	owner, oe := selectionOwner(p.c, p.a.clipboard)
-	r, ke := xproto.QueryKeymap(p.c).Reply()
-	if !ok || fe != nil || focus == nil || !(focus.Focus == t.focus || ancestor(p.c, focus.Focus, t.focus)) || oe != nil || owner != snap.owner || ke != nil || r == nil || !keysReleased(r.Keys, p.releaseCodesLocked()) {
-		p.mu.Unlock()
-		return result, failure(platform.CapabilityPaste, "recheck", platform.FailureStale)
-	}
-	if k, valid := readKeyboard(p.c); !valid || !p.keyboard.same(k) {
-		p.mu.Unlock()
-		return result, failure(platform.CapabilityPaste, "keyboard_layout", platform.FailureUnsupported)
-	}
-	if !claimSelection(p.c, p.window, p.a.clipboard, snap.owner) {
-		p.mu.Unlock()
-		return result, failure(platform.CapabilityPaste, "claim", platform.FailureFailed)
-	}
-	p.owns = true
-	p.serving = []byte(text)
-	submitted, sent := sendPaste(p.c, p.keyboard)
-	p.mu.Unlock()
+	claim, submitted, sent, commitErr := p.commitPaste(ctx, token, snap, text)
 	result.TextDeliveryAmbiguous = submitted
-	// Once input was submitted, cancellation cannot retract it. Keep the
+	if claim == nil {
+		return result, commitErr
+	}
+	// Once input is submitted, cancellation cannot retract it. Keep the
 	// selection available for the same bounded read period.
 	if submitted {
 		<-time.After(300 * time.Millisecond)
 	}
-	p.mu.Lock()
-	result.ClipboardRestored = p.restoreSelectionLocked(snap)
-	p.mu.Unlock()
+	result.ClipboardRestored = p.restoreSelection(snap, *claim)
+	if commitErr != nil {
+		return result, commitErr
+	}
 	if !sent {
 		return result, failure(platform.CapabilityPaste, "input", platform.FailureFailed)
 	}
@@ -578,9 +573,7 @@ func (p *Adapter) Close() error {
 	clear(p.bindings)
 	p.closeTrayLocked()
 	if p.owns {
-		if owner, err := selectionOwner(p.c, p.a.clipboard); err == nil && owner == p.window {
-			_ = xproto.SetSelectionOwnerChecked(p.c, 0, p.a.clipboard, 0).Check()
-		}
+		_ = claimSelection(p.c, 0, p.a.clipboard, p.window)
 	}
 	p.serving = nil
 	p.owns = false

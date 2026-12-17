@@ -18,6 +18,7 @@ type keyboard struct {
 	first, width int
 	modMasks     map[config.Modifier]uint16
 	locks        uint16
+	control      byte
 	modCodes     []byte
 }
 
@@ -98,7 +99,38 @@ func readKeyboard(c *xgb.Conn) (keyboard, bool) {
 			}
 		}
 	}
+	k.control = controlKey(k.first, k.width, k.symbols, mods.Keycodes, stride)
 	return k, true
+}
+
+// Only a Control keysym assigned exclusively to ControlMask can be injected.
+func controlKey(first, width int, symbols []uint32, modifiers []xproto.Keycode, stride int) byte {
+	if width <= 0 || stride <= 0 || len(modifiers) != 8*stride {
+		return 0
+	}
+	var right byte
+	for _, code := range modifiers[2*stride : 3*stride] {
+		if code == 0 {
+			continue
+		}
+		count := 0
+		for _, other := range modifiers {
+			if other == code {
+				count++
+			}
+		}
+		idx := (int(code) - first) * width
+		if count != 1 || idx < 0 || idx+width > len(symbols) {
+			continue
+		}
+		switch symbols[idx] {
+		case 0xffe3:
+			return byte(code)
+		case 0xffe4:
+			right = byte(code)
+		}
+	}
+	return right
 }
 
 func keySymbol(name string) (uint32, bool) {
@@ -187,7 +219,7 @@ func keysReleased(bitmap []byte, codes []byte) bool {
 }
 
 func (k keyboard) same(other keyboard) bool {
-	if k.first != other.first || k.width != other.width || k.locks != other.locks || !slices.Equal(k.symbols, other.symbols) || !slices.Equal(k.modCodes, other.modCodes) || len(k.modMasks) != len(other.modMasks) {
+	if k.first != other.first || k.width != other.width || k.control != other.control || k.locks != other.locks || !slices.Equal(k.symbols, other.symbols) || !slices.Equal(k.modCodes, other.modCodes) || len(k.modMasks) != len(other.modMasks) {
 		return false
 	}
 	for m, v := range k.modMasks {
@@ -198,32 +230,43 @@ func (k keyboard) same(other keyboard) bool {
 	return true
 }
 
+func (k keyboard) pasteCodes() ([]byte, bool) {
+	v, ok := resolve(k.first, k.width, k.symbols, 'v')
+	if !ok || k.control == 0 || k.modMasks[config.ModifierControl] != uint16(xproto.ModMaskControl) || v == k.control {
+		return nil, false
+	}
+	return []byte{k.control, v}, true
+}
+
 // sendPaste releases only keys successfully pressed by this operation.
-// A successful XTEST request does not prove that a client consumed the text.
-func sendPaste(c *xgb.Conn, k keyboard) (submitted bool, ok bool) {
-	ctrl, cok := resolve(k.first, k.width, k.symbols, 0xffe3)
-	v, vok := resolve(k.first, k.width, k.symbols, 'v')
-	if !cok || !vok || k.modMasks[config.ModifierControl] == 0 {
+func sendPaste(c *xgb.Conn, k keyboard) (bool, bool) {
+	return sendPasteWith(k, func(kind, code byte) bool {
+		return xtest.FakeInputChecked(c, kind, code, 0, 0, 0, 0, 0).Check() == nil
+	})
+}
+func sendPasteWith(k keyboard, send func(byte, byte) bool) (submitted bool, ok bool) {
+	codes, valid := k.pasteCodes()
+	if !valid {
 		return false, false
 	}
 	pressed := make([]byte, 0, 2)
 	defer func() {
 		for i := len(pressed) - 1; i >= 0; i-- {
-			_ = xtest.FakeInputChecked(c, xproto.KeyRelease, pressed[i], 0, 0, 0, 0, 0).Check()
+			_ = send(xproto.KeyRelease, pressed[i])
 		}
 	}()
-	for _, code := range []byte{ctrl, v} {
-		if xtest.FakeInputChecked(c, xproto.KeyPress, code, 0, 0, 0, 0, 0).Check() != nil {
+	for i, code := range codes {
+		if !send(xproto.KeyPress, code) {
 			return submitted, false
 		}
 		pressed = append(pressed, code)
-		if code == v {
+		if i == 1 {
 			submitted = true
 		}
 	}
 	for len(pressed) > 0 {
 		i := len(pressed) - 1
-		if xtest.FakeInputChecked(c, xproto.KeyRelease, pressed[i], 0, 0, 0, 0, 0).Check() != nil {
+		if !send(xproto.KeyRelease, pressed[i]) {
 			return submitted, false
 		}
 		pressed = pressed[:i]

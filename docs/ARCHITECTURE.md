@@ -230,3 +230,15 @@ confirm delivery. Capture fails before requesting copy because X11 cannot
 authenticate the writer. Tray host loss is handled by redocking when a host
 returns. The adapter has no startup capability or product entry point.
 See the [verification record](LINUX_FEASIBILITY.md#task-63--x11-adapter-verification).
+
+X11 paste tracks XFixes selection notifications with a local generation.
+A property-event barrier drains earlier notifications before comparisons.
+The final selection, target and keyboard checks and XTEST submission run
+under a server grab. Restoration and shutdown compare ownership before
+changing it. Server grabs do not establish copy attribution or delivery.
+
+The optional platform TrayStatusSource exposes a content-free status snapshot
+and a latest-state change channel. The X11 adapter reports host loss and
+docking failures and retries transient docking failures with bounded delays.
+A successful docking request is reported as available. Desktop embedding is
+verified separately in the isolated lab. Coordinator integration remains open.

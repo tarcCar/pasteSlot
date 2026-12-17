@@ -5,6 +5,7 @@ package linux
 import (
 	"context"
 	"encoding/binary"
+	"time"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xfixes"
@@ -47,6 +48,121 @@ func trayActions(actions []platform.TrayAction) ([]platform.TrayAction, bool) {
 	}
 	return out, len(out) > 0
 }
+
+type trayControl struct {
+	status     platform.TrayStatus
+	changes    chan platform.TrayStatus
+	closed     bool
+	retry      *time.Timer
+	generation uint64
+	attempts   int
+	host       xproto.Window
+	// Optional test seam for simulating a transient docking failure.
+	dock func(xproto.Window) bool
+}
+
+func newTrayControl() trayControl {
+	s := platform.TrayStatus{State: platform.TrayInactive}
+	ch := make(chan platform.TrayStatus, 1)
+	ch <- s
+	return trayControl{status: s, changes: ch}
+}
+func (h trayHandle) Status() platform.TrayStatus {
+	h.p.mu.Lock()
+	defer h.p.mu.Unlock()
+	return h.p.trayCtl.status
+}
+func (h trayHandle) StatusChanges() <-chan platform.TrayStatus { return h.p.trayCtl.changes }
+func (p *Adapter) trayStatusLocked(state platform.TrayState, kind platform.FailureKind) {
+	t := &p.trayCtl
+	s := platform.TrayStatus{State: state, Failure: kind}
+	if t.closed || t.status == s {
+		return
+	}
+	t.status = s
+	select {
+	case <-t.changes:
+	default:
+	}
+	select {
+	case t.changes <- s:
+	default:
+	}
+}
+func (p *Adapter) finishTrayStatusLocked(state platform.TrayState, kind platform.FailureKind) {
+	t := &p.trayCtl
+	if t.closed {
+		return
+	}
+	p.trayStatusLocked(state, kind)
+	t.closed = true
+	close(t.changes)
+}
+func (p *Adapter) cancelTrayRetryLocked() {
+	t := &p.trayCtl
+	t.generation++
+	if t.retry != nil {
+		t.retry.Stop()
+		t.retry = nil
+	}
+}
+func (p *Adapter) scheduleTrayRetryLocked() {
+	t := &p.trayCtl
+	if t.retry != nil || t.attempts >= 5 || p.closed || p.dead || p.trayClosed {
+		return
+	}
+	delay := 100 * time.Millisecond << t.attempts
+	t.attempts++
+	generation := t.generation
+	t.retry = time.AfterFunc(delay, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if generation != t.generation || p.closed || p.dead || p.trayClosed || !p.trayStarted {
+			return
+		}
+		t.retry = nil
+		p.reconcileTrayLocked()
+	})
+}
+func (p *Adapter) reconcileTrayLocked() {
+	t := &p.trayCtl
+	host, err := selectionOwner(p.c, p.a.tray)
+	if err != nil {
+		p.trayStatusLocked(platform.TrayFailed, platform.FailureFailed)
+		p.scheduleTrayRetryLocked()
+		return
+	}
+	if host != t.host {
+		p.cancelTrayRetryLocked()
+		t.host = host
+		t.attempts = 0
+	}
+	if host != 0 && p.tray.host == host && p.tray.icon != 0 {
+		p.trayStatusLocked(platform.TrayAvailable, "")
+		return
+	}
+	actions := p.tray.actions
+	p.clearTrayResourcesLocked()
+	p.tray.actions = actions
+	if host == 0 {
+		p.trayStatusLocked(platform.TrayUnavailable, platform.FailureUnsupported)
+		return
+	}
+	dock := p.dockLocked
+	if t.dock != nil {
+		dock = t.dock
+	}
+	if !dock(host) {
+		p.clearTrayResourcesLocked()
+		p.tray.actions = actions
+		p.trayStatusLocked(platform.TrayFailed, platform.FailureFailed)
+		p.scheduleTrayRetryLocked()
+		return
+	}
+	p.cancelTrayRetryLocked()
+	t.attempts = 0
+	p.trayStatusLocked(platform.TrayAvailable, "")
+}
 func (h trayHandle) Start(ctx context.Context, actions []platform.TrayAction) (<-chan platform.TrayEvent, error) {
 	p := h.p
 	if err := contextError(ctx, platform.CapabilityTray, "start"); err != nil {
@@ -65,29 +181,23 @@ func (h trayHandle) Start(ctx context.Context, actions []platform.TrayAction) (<
 		return nil, failure(platform.CapabilityTray, "start", platform.FailureConflict)
 	}
 	if !p.fixes {
+		p.trayStatusLocked(platform.TrayFailed, platform.FailureUnsupported)
 		return nil, failure(platform.CapabilityTray, "notifications", platform.FailureUnsupported)
 	}
 	version, err := xfixes.QueryVersion(p.c, 2, 0).Reply()
 	if err != nil || version == nil || version.MajorVersion < 1 {
+		p.trayStatusLocked(platform.TrayFailed, platform.FailureUnsupported)
 		return nil, failure(platform.CapabilityTray, "notifications", platform.FailureUnsupported)
 	}
 	mask := uint32(xfixes.SelectionEventMaskSetSelectionOwner | xfixes.SelectionEventMaskSelectionWindowDestroy | xfixes.SelectionEventMaskSelectionClientClose)
 	if xfixes.SelectSelectionInputChecked(p.c, p.window, p.a.tray, mask).Check() != nil {
+		p.trayStatusLocked(platform.TrayFailed, platform.FailureFailed)
 		return nil, failure(platform.CapabilityTray, "notifications", platform.FailureFailed)
 	}
-	host, err := selectionOwner(p.c, p.a.tray)
-	if err != nil || host == 0 {
-		_ = xfixes.SelectSelectionInputChecked(p.c, p.window, p.a.tray, 0).Check()
-		return nil, failure(platform.CapabilityTray, "host", platform.FailureUnsupported)
-	}
 	p.tray.actions = list
-	if !p.dockLocked(host) {
-		p.clearTrayResourcesLocked()
-		_ = xfixes.SelectSelectionInputChecked(p.c, p.window, p.a.tray, 0).Check()
-		return nil, failure(platform.CapabilityTray, "dock", platform.FailureFailed)
-	}
 	p.trayEvents = make(chan platform.TrayEvent, 16)
 	p.trayStarted = true
+	p.reconcileTrayLocked()
 	return p.trayEvents, nil
 }
 func (p *Adapter) dockLocked(host xproto.Window) bool {
@@ -172,6 +282,7 @@ func (p *Adapter) closeTrayLocked() {
 		return
 	}
 	p.trayClosed = true
+	p.cancelTrayRetryLocked()
 	if p.trayStarted {
 		_ = xfixes.SelectSelectionInputChecked(p.c, p.window, p.a.tray, 0).Check()
 		p.clearTrayResourcesLocked()
@@ -180,6 +291,7 @@ func (p *Adapter) closeTrayLocked() {
 		close(p.trayEvents)
 		p.trayEvents = nil
 	}
+	p.finishTrayStatusLocked(platform.TrayClosed, "")
 }
 func (h trayHandle) Close() error {
 	h.p.mu.Lock()
@@ -280,23 +392,21 @@ func (p *Adapter) trayDestroyLocked(w xproto.Window) {
 	if w == p.tray.menu {
 		p.tray.menu, p.tray.previous = 0, 0
 	}
-	if w == p.tray.icon {
+	if w == p.tray.icon && w != 0 {
 		p.tray.icon, p.tray.host = 0, 0
+		if p.trayStarted && !p.trayClosed {
+			p.trayStatusLocked(platform.TrayFailed, platform.FailureFailed)
+			p.scheduleTrayRetryLocked()
+		}
 	}
 }
+
 func (p *Adapter) trayEventLocked(ev xgb.Event) {
 	t := &p.tray
 	switch e := ev.(type) {
 	case xfixes.SelectionNotifyEvent:
-		if e.Selection != p.a.tray || !p.trayStarted || p.trayClosed || e.Owner == t.host {
-			return
-		}
-		actions := t.actions
-		p.clearTrayResourcesLocked()
-		t.actions = actions
-		if e.Owner != 0 && !p.dockLocked(e.Owner) {
-			p.clearTrayResourcesLocked()
-			t.actions = actions
+		if e.Selection == p.a.tray && p.trayStarted && !p.trayClosed {
+			p.reconcileTrayLocked()
 		}
 	case xproto.ExposeEvent:
 		if e.Count != 0 || t.gc == 0 {
@@ -321,3 +431,5 @@ func (p *Adapter) trayEventLocked(ev xgb.Event) {
 		}
 	}
 }
+
+var _ platform.TrayStatusSource = trayHandle{}

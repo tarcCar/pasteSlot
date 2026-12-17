@@ -198,3 +198,14 @@ For the adapter's desktop tests, set `PASTESLOT_X11_ADAPTER_ONLY=1` and
 create an authenticated Xvfb server and private session directories. The
 [verification record](LINUX_FEASIBILITY.md#task-63--x11-adapter-verification)
 lists the results and unverified native cases.
+
+For X11 selection changes, synchronize XFixes notifications before comparing
+ownership generations. Same-window reacquisition can change the selection.
+Keep target validation and input submission within the bounded server grab.
+Use the verified Control keycode and release keys pressed by a failed input
+sequence. Preserve ambiguous delivery in the result.
+
+When integrating an optional TrayStatusSource, read its current status and
+consume its changes alongside tray actions. The change channel retains the
+latest status for slow consumers. Surface unavailable or failed states without
+including clipboard or slot contents.

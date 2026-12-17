@@ -91,3 +91,32 @@ private server before sending input.
 Native Linux hardware, browser and terminal targets, GOUI integration,
 selected-text attribution and full product acceptance remain unverified.
 These results do not establish Linux or Wayland product support.
+
+## Task 6.3 — Review corrections, round 1
+
+The adapter now synchronizes XFixes notifications and tracks a local selection
+generation, including repeated timestamps and same-window reacquisition.
+Final target, keyboard and selection checks and XTEST submission occur under
+a server grab. A competing selection is preserved during restoration and close.
+The exact Control key assigned to ControlMask is used for input. Failed input
+attempts release successfully pressed keys and retain delivery ambiguity.
+
+The optional TrayStatusSource contract exposes current availability and changes
+without content. Failed docking is retried with bounded, cancellable delays.
+The contract reports a successful docking request, and the isolated desktop
+tests separately verify actual embedding.
+
+The 2026-12-17 correction run passed Windows/amd64 `go test -count=1 ./...` and
+`go build ./...`. The isolated Ubuntu/WSL lab passed `CGO_ENABLED=0 go test
+-count=1 ./...`, `CGO_ENABLED=0 go build ./...`, and
+`CGO_ENABLED=0 sh scripts/test-linux-x11-wsl.sh`. The private Xvfb suite
+covered queued same-owner changes, changed focus, competing shutdown ownership,
+Control remapping, every XTEST failure boundary, delayed reads, cancellation,
+tray failure and recovery, host replacement and stream closure. The desktop
+test is skipped in the Xvfb-only run and passed separately in isolated Xfce
+and Plasma sessions with `PASTESLOT_X11_ADAPTER_ONLY=1` and
+`PASTESLOT_X11_DESKTOP=xfce` or `plasma` using the same script.
+
+Native hardware, browser and terminal targets, GOUI integration and full
+product acceptance remain unverified. X11 cannot authenticate copy writers or
+confirm application delivery. Task 6.3 remains unchecked.
