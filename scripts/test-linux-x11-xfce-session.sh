@@ -22,4 +22,8 @@ until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id' ; d
   i=$((i+1))
 done
 export PASTESLOT_X11_DESKTOP=xfce
-go test -count=1 -timeout 90s -run '^TestPrivateXfceDesktop$' -v ./internal/linuxx11probe
+if [ "${PASTESLOT_X11_ADAPTER_ONLY:-}" = 1 ]; then
+  go test -count=1 -timeout 90s -run '^TestPrivateDesktopAdapter$' -v ./internal/platform/linux
+else
+  go test -count=1 -timeout 90s -run '^TestPrivateXfceDesktop$' -v ./internal/linuxx11probe
+fi

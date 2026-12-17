@@ -180,6 +180,39 @@ under WSL. The [feasibility record](LINUX_FEASIBILITY.md) lists commands,
 versions and limitations. The probe uses X11 key grabs, XTEST, XFixes and XEmbed.
 Keep platform integration separate from GOUI. X11 selection ownership alone
 cannot prove the source process. Require fresh target-attributed evidence for
-capture. Verify application behavior and native hardware for task 6.3, and
-keep XWayland and native Wayland validation separate. The
+capture. The owner closed task 6.3 with native hardware verification outstanding
+because no Linux hardware is available. Verify native behavior before claiming
+Linux support, and keep XWayland and native Wayland validation separate. The
 [architecture](ARCHITECTURE.md#linux) records the protocols and limits.
+
+### X11 adapter verification
+
+The experimental `internal/platform/linux` adapter uses XGB v1.3.1 already
+pinned for the feasibility probe. Keep the probe's private-display guard
+separate from product connections. Use the adapter only on local X11 and keep
+Wayland capability decisions separate. Never interpret a selection owner or
+client-supplied PID as proof of a copy writer.
+
+Run `CGO_ENABLED=0 sh scripts/test-linux-x11-wsl.sh` in the isolated Linux lab.
+For the adapter's desktop tests, set `PASTESLOT_X11_ADAPTER_ONLY=1` and
+`PASTESLOT_X11_DESKTOP=xfce` or `plasma` for separate runs. The scripts
+create an authenticated Xvfb server and private session directories. The
+[verification record](LINUX_FEASIBILITY.md#task-63--x11-adapter-verification)
+lists the results and unverified native cases.
+
+For X11 selection changes, synchronize XFixes notifications before comparing
+ownership generations. Same-window reacquisition can change the selection.
+Keep target validation and input submission within the bounded server grab.
+Use the verified Control keycode and release keys pressed by a failed input
+sequence. Preserve ambiguous delivery in the result.
+
+When integrating an optional TrayStatusSource, read its current status and
+consume its changes alongside tray actions. The change channel retains the
+latest status for slow consumers. Surface unavailable or failed states without
+including clipboard or slot contents.
+
+Scope X11 clipboard notifications to explicit paste and restoration.
+Fence queued notifications before resubscribing. Retain a cancelled requestor
+until its response and any INCR transfer finish. Fence events before reuse.
+If the fence fails or the pool is exhausted, decline safely. Keep tray IDs
+bounded and fence earlier events before recreating a destroyed icon.

@@ -15,7 +15,12 @@ cleanup() {
     kill "$server" 2>/dev/null || :
     wait "$server" 2>/dev/null || :
   fi
-  rm -rf "$private"
+  # Desktop services can briefly write while their session exits.
+  for attempt in 1 2 3 4 5; do
+    rm -rf "$private" 2>/dev/null && break
+    sleep 0.1
+  done
+  [ ! -e "$private" ] || echo "Private lab directory cleanup incomplete" >&2
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -61,4 +66,5 @@ elif [ "${PASTESLOT_X11_DESKTOP:-}" = plasma ]; then
   dbus-run-session -- sh scripts/test-linux-x11-plasma-session.sh
 else
   go test -count=1 -timeout 60s ./internal/linuxx11probe
+  go test -count=1 -timeout 60s -v ./internal/platform/linux
 fi

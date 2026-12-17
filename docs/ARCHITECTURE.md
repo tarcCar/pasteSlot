@@ -211,3 +211,46 @@ The macOS bundle metadata and assembly tool live in `packaging/macos`.
 The Darwin adapter implements the startup contract through ServiceManagement on
 macOS 13 or later, requiring the matching application bundle. The OS status
 is authoritative. Native validation and product entry-point wiring remain open.
+
+### Experimental X11 adapter
+
+`internal/platform/linux` uses the existing XGB dependency on a local X11
+display. It rejects Wayland and forwarded displays. One event loop handles
+configured passive grabs, bounded active grabs for key release, focus
+invalidation, XEmbed tray events and selection requests. Opaque target tokens
+are invalidated when their windows are destroyed or evicted. A changed external
+focus is never intentionally displaced.
+
+Paste requires XTEST and an empty or reproducible UTF-8-only selection.
+Transfers are limited to 64 KiB and timed out. The adapter checks ownership
+under a short server grab before replacing the selection. It reoffers external
+text when ownership remains unchanged, but reports restoration as incomplete
+because the original owner and its lifetime cannot be restored. XTEST does not
+confirm delivery. Capture fails before requesting copy because X11 cannot
+authenticate the writer. Tray host loss is handled by redocking when a host
+returns. The adapter has no startup capability or product entry point.
+See the [verification record](LINUX_FEASIBILITY.md#task-63--x11-adapter-verification).
+
+X11 paste tracks XFixes selection notifications with a local generation.
+A property-event barrier drains earlier notifications before comparisons.
+The final selection, target and keyboard checks and XTEST submission run
+under a server grab. Restoration and shutdown compare ownership before
+changing it. Server grabs do not establish copy attribution or delivery.
+
+The optional platform TrayStatusSource exposes a content-free status snapshot
+and a latest-state change channel. The X11 adapter reports host loss and
+docking failures and retries transient docking failures with bounded delays.
+A successful docking request is reported as available. Desktop embedding is
+verified separately in the isolated lab. Coordinator integration remains open.
+
+Clipboard notifications are scoped to explicit paste and restoration.
+Unsubscription is followed by an event fence before the next operation.
+A persistent fence window and a bounded requestor pool prevent per-paste XID
+growth. Cancelled requestors remain quarantined until their responses finish
+and a fence drains earlier events. An unresponsive owner can exhaust the pool.
+Tray menus retain their window, and icon IDs are reused after a fence when the
+host destroys or replaces the icon. A failed fence prevents unsafe reuse.
+
+The owner closed task 6.3 with native hardware verification outstanding because
+no Linux hardware is available. The closure does not establish Linux product
+support. Native application and GOUI acceptance remain unverified.

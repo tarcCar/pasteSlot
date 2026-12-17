@@ -188,3 +188,18 @@ requires fresh target-attributed evidence and must fail closed when the source
 cannot be established. No Linux desktop is supported by this scope decision.
 XWayland and native Wayland require separate validation of compositor policy,
 permissions, shortcuts, focus and input. See [the architecture](ARCHITECTURE.md#linux).
+
+### Experimental Linux X11 capability boundary
+
+The X11 adapter is experimental and has no product entry point. It supports
+configured shortcuts and XEmbed tray actions in the tested isolated Xfce and
+Plasma sessions. Paste requires an empty clipboard or a bounded reproducible
+UTF-8 selection. External owners cannot be restored. Previous text may be
+reoffered while the adapter runs, with incomplete restoration reported.
+Input submission leaves delivery unconfirmed. Selected-text capture is
+unsupported until the copy writer can be independently verified. Wayland,
+XWayland and full native Linux product acceptance remain unverified.
+
+The owner closed task 6.3 on 2026-12-17 with native hardware verification
+outstanding because no Linux hardware is available. This closure does not
+establish Linux or Wayland product support.

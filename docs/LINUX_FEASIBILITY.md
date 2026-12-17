@@ -44,3 +44,157 @@ CGO_ENABLED=0 PASTESLOT_X11_DESKTOP=plasma sh scripts/test-linux-x11-wsl.sh
 ```
 
 All five commands passed in the lab. Windows/amd64 also passed `go test -count=1 ./...`, `go build ./...` and a CGO-disabled Linux/amd64 probe cross-build. The scripts use synthetic data and do not connect to the user's desktop clipboard. Task 6.3 retains adapter and native acceptance verification.
+
+## Task 6.3 — X11 adapter verification
+
+The experimental adapter in `internal/platform/linux` implements configured
+global grabs, foreground tokens, XEmbed tray actions and bounded clipboard
+paste. It uses the existing XGB v1.3.1 dependency. It accepts only local X11
+displays and declines Wayland/XWayland. No Linux product entry point is wired.
+
+An X11 selection owner does not authenticate the copy writer. Selected-text
+capture therefore reports unsupported before requesting a copy, including when
+replacement consent is supplied. Paste accepts an empty clipboard or a
+reproducible UTF-8 selection advertising only TARGETS and UTF8_STRING. Other
+formats and transfers above 64 KiB are declined before replacement. Transfers
+are bounded and ownership is checked before replacement and restoration.
+
+For an external previous owner, the adapter reoffers the previous UTF-8 text
+while running, but reports ClipboardRestored=false because the original owner
+cannot be restored. Reoffered data can disappear on exit. Empty or
+adapter-owned selections can be restored if ownership remains unchanged.
+XTEST submission reports ambiguous delivery. A new clipboard owner is left
+untouched. These limits apply even when a tested editor received the text.
+
+### Verification environment and results
+
+The 2026-12-17 run used Ubuntu 24.04 x86-64 under WSL2, Go 1.26.5,
+private authenticated Xvfb with TCP disabled, and isolated D-Bus sessions.
+The desktop tests used Xfce and KDE Plasma X11 with Mousepad. The lab uses
+synthetic text and a separate temporary home. The test scripts verify the
+private server before sending input.
+
+- `CGO_ENABLED=0 go test -count=1 ./...` and `CGO_ENABLED=0 go build ./...` passed.
+- `CGO_ENABLED=0 sh scripts/test-linux-x11-wsl.sh` passed. Adapter tests covered
+  grab conflicts and release, held modifiers, cancellation, changed focus,
+  bounded incremental transfers, unsupported formats, changed owners,
+  reoffering, tray host loss and redocking, menu cancellation and Quit.
+- `CGO_ENABLED=0 PASTESLOT_X11_DESKTOP=xfce PASTESLOT_X11_ADAPTER_ONLY=1 sh scripts/test-linux-x11-wsl.sh`
+  and the equivalent `plasma` command passed. Both embedded the icon and
+  delivered synthetic text to Mousepad, verified by an explicit copy.
+  The desktop runs use separate sessions to avoid clipboard-manager state
+  crossing between the prototype and adapter tests.
+- Windows/amd64 `go test -count=1 ./...`, `go build ./...`, Linux/amd64
+  CGO-disabled adapter cross-build, changed-file `gofmt -d` and
+  `git diff --check` passed.
+
+Native Linux hardware, browser and terminal targets, GOUI integration,
+selected-text attribution and full product acceptance remain unverified.
+These results do not establish Linux or Wayland product support.
+
+## Task 6.3 — Review corrections, round 1
+
+The adapter now synchronizes XFixes notifications and tracks a local selection
+generation, including repeated timestamps and same-window reacquisition.
+Final target, keyboard and selection checks and XTEST submission occur under
+a server grab. A competing selection is preserved during restoration and close.
+The exact Control key assigned to ControlMask is used for input. Failed input
+attempts release successfully pressed keys and retain delivery ambiguity.
+
+The optional TrayStatusSource contract exposes current availability and changes
+without content. Failed docking is retried with bounded, cancellable delays.
+The contract reports a successful docking request, and the isolated desktop
+tests separately verify actual embedding.
+
+The 2026-12-17 correction run passed Windows/amd64 `go test -count=1 ./...` and
+`go build ./...`. The isolated Ubuntu/WSL lab passed `CGO_ENABLED=0 go test
+-count=1 ./...`, `CGO_ENABLED=0 go build ./...`, and
+`CGO_ENABLED=0 sh scripts/test-linux-x11-wsl.sh`. The private Xvfb suite
+covered queued same-owner changes, changed focus, competing shutdown ownership,
+Control remapping, every XTEST failure boundary, delayed reads, cancellation,
+tray failure and recovery, host replacement and stream closure. The desktop
+test is skipped in the Xvfb-only run and passed separately in isolated Xfce
+and Plasma sessions with `PASTESLOT_X11_ADAPTER_ONLY=1` and
+`PASTESLOT_X11_DESKTOP=xfce` or `plasma` using the same script.
+
+Native hardware, browser and terminal targets, GOUI integration and full
+product acceptance remain unverified. X11 cannot authenticate copy writers or
+confirm application delivery. Task 6.3 remains unchecked.
+
+## Task 6.3 — Review corrections, round 2
+
+Clipboard notifications are active only during an explicit paste and its
+restoration. The adapter fences queued events before another subscription.
+A failed cleanup disables further subscriptions. Reoffered text remains
+available until ownership is lost or the adapter closes.
+
+A persistent barrier window and a pool of four requestor windows bound XID use.
+Cancelled conversions keep their requestor quarantined until the old response
+and any INCR transfer finish and queued events are fenced. Unresponsive peers
+can exhaust the pool. A timed-out barrier is retired to prevent a late event
+from acknowledging a later fence. Tray menu windows are retained between
+openings. Redocking reuses the allocated icon, font and graphics context IDs
+after fencing earlier events.
+
+The 2026-12-17 correction run passed these commands on Windows/amd64
+
+```sh
+go test -count=1 ./...
+go build ./...
+git diff --check
+```
+
+The changed Go files also passed `gofmt -d` with no output. The isolated
+Ubuntu/WSL lab passed
+
+```sh
+CGO_ENABLED=0 go test -count=1 ./internal/platform/linux
+CGO_ENABLED=0 go test -count=1 ./...
+CGO_ENABLED=0 go build ./...
+CGO_ENABLED=0 sh scripts/test-linux-x11-wsl.sh
+CGO_ENABLED=0 PASTESLOT_X11_DESKTOP=xfce PASTESLOT_X11_ADAPTER_ONLY=1 sh scripts/test-linux-x11-wsl.sh
+CGO_ENABLED=0 PASTESLOT_X11_DESKTOP=plasma PASTESLOT_X11_ADAPTER_ONLY=1 sh scripts/test-linux-x11-wsl.sh
+```
+
+Private Xvfb tests covered idle subscription state, cleanup failure, cancellation,
+100 sequential barriers and conversions under a two-window budget, repeated
+paste, quarantined late notifications and INCR writes, pool exhaustion and
+recovery, connection loss, and 20 tray menu and redock cycles under a two-window
+budget. A destroyed icon was also recovered. The desktop test was skipped in
+the Xvfb-only run and passed separately with Xfce and Plasma and Mousepad.
+
+Native hardware, browser and terminal targets, GOUI integration and full
+product acceptance remain unverified. Task 6.3 stays unchecked.
+
+## Task 6.3 — Review correction, round 3
+
+Private window creation retains its allocated ID after a confirmed X protocol
+error. An indeterminate result retires the private-window facility until the
+connection closes. No unknown window is reused or explicitly destroyed.
+
+The 2026-12-17 Windows run passed `go test -count=1 ./...`, `go build ./...`,
+changed-file `gofmt -d` and `git diff --check`. The isolated Linux lab passed
+
+```sh
+CGO_ENABLED=0 go test -count=1 ./internal/platform/linux
+CGO_ENABLED=0 go test -count=1 ./...
+CGO_ENABLED=0 go build ./...
+CGO_ENABLED=0 sh scripts/test-linux-x11-wsl.sh
+CGO_ENABLED=0 PASTESLOT_X11_DESKTOP=xfce PASTESLOT_X11_ADAPTER_ONLY=1 sh scripts/test-linux-x11-wsl.sh
+CGO_ENABLED=0 PASTESLOT_X11_DESKTOP=plasma PASTESLOT_X11_ADAPTER_ONLY=1 sh scripts/test-linux-x11-wsl.sh
+```
+
+The private Xvfb suite exercised 50 confirmed creation failures for each
+caller under a two-ID budget, recovery with the retained IDs, and ambiguous
+creation results that retired the facility without destroying an unknown
+window. Desktop checks passed separately in Xfce and Plasma. Native hardware,
+browser and terminal targets, GOUI integration and full acceptance remain
+unverified. Task 6.3 stays unchecked.
+
+## Owner closure for task 6.3
+
+On 2026-12-17 the owner directed closing 6.3 because native Linux hardware is
+unavailable. The isolated WSL Xvfb, Xfce and Plasma checks passed. Native
+hardware, browser and terminal targets, GOUI integration and full product
+acceptance remain unverified. This closure does not establish Linux, XWayland
+or Wayland product support.

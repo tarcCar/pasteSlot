@@ -168,7 +168,18 @@ Tasks are ordered by dependency. Each implementation task should include focused
   and Xfce and Plasma X11 sessions under WSL. Both embedded the tray icon and
   delivered paste to Mousepad. Capture attribution, other applications, native
   hardware and GOUI integration remain unverified. No Linux support is declared.
-- [ ] 6.3 Implement and verify X11 adapter if feasibility passes.
+- [x] 6.3 Implement and verify X11 adapter if feasibility passes.
+
+  The experimental adapter passed private Xvfb and isolated Xfce/Plasma X11
+  checks under WSL, including Mousepad paste and tray embedding. The
+  [verification record](LINUX_FEASIBILITY.md#task-63--x11-adapter-verification)
+  documents the clipboard and capture limitations. Review corrections passed
+  the isolated regression suites.
+
+  **Owner closure (2026-12-17)** The owner directed closing 6.3 because native
+  Linux hardware is unavailable. Native hardware, browser/terminal targets,
+  GOUI integration and full product acceptance remain unverified. This closure
+  does not establish Linux or Wayland product support.
 - [ ] 6.4 Separately investigate Wayland portals/compositor policy for shortcuts, focus, and input simulation.
 - [ ] 6.5 Only declare Wayland support for tested combinations with documented capability limits.
 
