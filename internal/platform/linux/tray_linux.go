@@ -16,8 +16,10 @@ import (
 
 type trayState struct {
 	icon, menu, host, previous xproto.Window
-	gc                         xproto.Gcontext
-	font                       xproto.Font
+	iconID, menuID             xproto.Window
+	menuExists                 bool
+	gc, gcID                   xproto.Gcontext
+	font, fontID               xproto.Font
 	actions                    []platform.TrayAction
 	selected                   int
 }
@@ -50,13 +52,16 @@ func trayActions(actions []platform.TrayAction) ([]platform.TrayAction, bool) {
 }
 
 type trayControl struct {
-	status     platform.TrayStatus
-	changes    chan platform.TrayStatus
-	closed     bool
-	retry      *time.Timer
-	generation uint64
-	attempts   int
-	host       xproto.Window
+	status               platform.TrayStatus
+	changes              chan platform.TrayStatus
+	closed               bool
+	retry                *time.Timer
+	generation           uint64
+	attempts             int
+	host                 xproto.Window
+	docking, menuPending bool
+	menuGeneration       uint64
+	newWindowID          func() (xproto.Window, bool)
 	// Optional test seam for simulating a transient docking failure.
 	dock func(xproto.Window) bool
 }
@@ -101,6 +106,7 @@ func (p *Adapter) finishTrayStatusLocked(state platform.TrayState, kind platform
 func (p *Adapter) cancelTrayRetryLocked() {
 	t := &p.trayCtl
 	t.generation++
+	t.docking = false
 	if t.retry != nil {
 		t.retry.Stop()
 		t.retry = nil
@@ -148,20 +154,33 @@ func (p *Adapter) reconcileTrayLocked() {
 		p.trayStatusLocked(platform.TrayUnavailable, platform.FailureUnsupported)
 		return
 	}
-	dock := p.dockLocked
-	if t.dock != nil {
-		dock = t.dock
-	}
-	if !dock(host) {
-		p.clearTrayResourcesLocked()
-		p.tray.actions = actions
-		p.trayStatusLocked(platform.TrayFailed, platform.FailureFailed)
-		p.scheduleTrayRetryLocked()
+	if t.docking {
 		return
 	}
-	p.cancelTrayRetryLocked()
-	t.attempts = 0
-	p.trayStatusLocked(platform.TrayAvailable, "")
+	if p.tray.iconID == 0 {
+		p.finishDockLocked(host)
+		return
+	}
+	// A destroyed XID can be reused only after earlier destroy/input events
+	// have crossed the event fence. The event consumer cannot wait on it.
+	t.docking = true
+	generation := t.generation
+	go func() {
+		ok := p.barrier(context.Background())
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if generation != t.generation || p.closed || p.dead || p.trayClosed {
+			return
+		}
+		t.docking = false
+		current, err := selectionOwner(p.c, p.a.tray)
+		if !ok || err != nil || current != host {
+			p.trayStatusLocked(platform.TrayFailed, platform.FailureFailed)
+			p.scheduleTrayRetryLocked()
+			return
+		}
+		p.finishDockLocked(host)
+	}()
 }
 func (h trayHandle) Start(ctx context.Context, actions []platform.TrayAction) (<-chan platform.TrayEvent, error) {
 	p := h.p
@@ -200,6 +219,33 @@ func (h trayHandle) Start(ctx context.Context, actions []platform.TrayAction) (<
 	p.reconcileTrayLocked()
 	return p.trayEvents, nil
 }
+func (p *Adapter) finishDockLocked(host xproto.Window) {
+	t := &p.trayCtl
+	dock := p.dockLocked
+	if t.dock != nil {
+		dock = t.dock
+	}
+	if !dock(host) {
+		actions := p.tray.actions
+		p.clearTrayResourcesLocked()
+		p.tray.actions = actions
+		p.trayStatusLocked(platform.TrayFailed, platform.FailureFailed)
+		p.scheduleTrayRetryLocked()
+		return
+	}
+	p.cancelTrayRetryLocked()
+	t.attempts = 0
+	p.trayStatusLocked(platform.TrayAvailable, "")
+}
+
+func (p *Adapter) newTrayWindowIDLocked() (xproto.Window, bool) {
+	if p.trayCtl.newWindowID != nil {
+		return p.trayCtl.newWindowID()
+	}
+	w, err := xproto.NewWindowId(p.c)
+	return w, err == nil
+}
+
 func (p *Adapter) dockLocked(host xproto.Window) bool {
 	if host == 0 || p.tray.icon != 0 {
 		return false
@@ -208,10 +254,14 @@ func (p *Adapter) dockLocked(host xproto.Window) bool {
 	if screen == nil {
 		return false
 	}
-	w, err := xproto.NewWindowId(p.c)
-	if err != nil {
-		return false
+	if p.tray.iconID == 0 {
+		w, ok := p.newTrayWindowIDLocked()
+		if !ok {
+			return false
+		}
+		p.tray.iconID = w
 	}
+	w := p.tray.iconID
 	mask := uint32(xproto.EventMaskExposure | xproto.EventMaskButtonPress | xproto.EventMaskStructureNotify)
 	if xproto.CreateWindowChecked(p.c, screen.RootDepth, w, p.root, 0, 0, 24, 24, 0, xproto.WindowClassInputOutput, screen.RootVisual,
 		xproto.CwBackPixel|xproto.CwEventMask, []uint32{screen.WhitePixel, mask}).Check() != nil {
@@ -227,19 +277,31 @@ func (p *Adapter) dockLocked(host xproto.Window) bool {
 		return false
 	}
 	if p.tray.font == 0 {
-		font, err := xproto.NewFontId(p.c)
-		if err != nil || xproto.OpenFontChecked(p.c, font, 5, "fixed").Check() != nil {
+		if p.tray.fontID == 0 {
+			id, err := xproto.NewFontId(p.c)
+			if err != nil {
+				return false
+			}
+			p.tray.fontID = id
+		}
+		if xproto.OpenFontChecked(p.c, p.tray.fontID, 5, "fixed").Check() != nil {
 			return false
 		}
-		p.tray.font = font
+		p.tray.font = p.tray.fontID
 	}
 	if p.tray.gc == 0 {
-		gc, err := xproto.NewGcontextId(p.c)
-		if err != nil || xproto.CreateGCChecked(p.c, gc, xproto.Drawable(p.root), xproto.GcForeground|xproto.GcBackground|xproto.GcFont,
+		if p.tray.gcID == 0 {
+			id, err := xproto.NewGcontextId(p.c)
+			if err != nil {
+				return false
+			}
+			p.tray.gcID = id
+		}
+		if xproto.CreateGCChecked(p.c, p.tray.gcID, xproto.Drawable(p.root), xproto.GcForeground|xproto.GcBackground|xproto.GcFont,
 			[]uint32{screen.BlackPixel, screen.WhitePixel, uint32(p.tray.font)}).Check() != nil {
 			return false
 		}
-		p.tray.gc = gc
+		p.tray.gc = p.tray.gcID
 	}
 	msg := xproto.ClientMessageEvent{Format: 32, Window: host, Type: p.a.trayOpcode,
 		Data: xproto.ClientMessageDataUnionData32New([]uint32{0, 0, uint32(w), 0, 0})}
@@ -261,19 +323,33 @@ func (p *Adapter) closeMenuLocked() {
 			_ = xproto.SetInputFocusChecked(p.c, xproto.InputFocusParent, t.previous, 0).Check()
 		}
 	}
-	_ = xproto.DestroyWindowChecked(p.c, t.menu).Check()
+	_ = xproto.UnmapWindowChecked(p.c, t.menu).Check()
 	t.menu, t.previous = 0, 0
 }
+
+// Retain the allocated IDs, font and GC across host changes. The host may
+// destroy the icon, so redocking recreates it only after an event fence.
 func (p *Adapter) clearTrayResourcesLocked() {
+	p.trayCtl.menuGeneration++
+	p.trayCtl.menuPending = false
 	p.closeMenuLocked()
 	if p.tray.icon != 0 {
 		_ = xproto.DestroyWindowChecked(p.c, p.tray.icon).Check()
 	}
-	if p.tray.gc != 0 {
-		_ = xproto.FreeGCChecked(p.c, p.tray.gc).Check()
+	p.tray.icon, p.tray.host = 0, 0
+}
+
+func (p *Adapter) destroyTrayResourcesLocked() {
+	p.clearTrayResourcesLocked()
+	t := &p.tray
+	if t.menuExists {
+		_ = xproto.DestroyWindowChecked(p.c, t.menuID).Check()
 	}
-	if p.tray.font != 0 {
-		_ = xproto.CloseFontChecked(p.c, p.tray.font).Check()
+	if t.gc != 0 {
+		_ = xproto.FreeGCChecked(p.c, t.gc).Check()
+	}
+	if t.font != 0 {
+		_ = xproto.CloseFontChecked(p.c, t.font).Check()
 	}
 	p.tray = trayState{}
 }
@@ -285,7 +361,7 @@ func (p *Adapter) closeTrayLocked() {
 	p.cancelTrayRetryLocked()
 	if p.trayStarted {
 		_ = xfixes.SelectSelectionInputChecked(p.c, p.window, p.a.tray, 0).Check()
-		p.clearTrayResourcesLocked()
+		p.destroyTrayResourcesLocked()
 	}
 	if p.trayEvents != nil {
 		close(p.trayEvents)
@@ -299,7 +375,37 @@ func (h trayHandle) Close() error {
 	h.p.closeTrayLocked()
 	return nil
 }
+
+// Menu reuse is fenced outside the event consumer. Earlier input and focus
+// events for the unmapped menu are drained before it becomes visible again.
 func (p *Adapter) openMenuLocked(x, y int16) {
+	if p.tray.menu != 0 {
+		p.closeMenuLocked()
+		return
+	}
+	ctl := &p.trayCtl
+	if ctl.menuPending || p.tray.icon == 0 {
+		return
+	}
+	ctl.menuPending = true
+	generation, icon := ctl.menuGeneration, p.tray.icon
+	go func() {
+		ok := p.barrier(context.Background())
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if generation != ctl.menuGeneration || p.closed || p.dead || p.trayClosed || p.tray.icon != icon {
+			return
+		}
+		ctl.menuPending = false
+		if !ok {
+			p.trayStatusLocked(platform.TrayFailed, platform.FailureFailed)
+			return
+		}
+		p.showMenuLocked(x, y)
+	}()
+}
+
+func (p *Adapter) showMenuLocked(x, y int16) {
 	t := &p.tray
 	if t.menu != 0 {
 		p.closeMenuLocked()
@@ -323,17 +429,29 @@ func (p *Adapter) openMenuLocked(x, y int16) {
 	if y < 0 {
 		y = 0
 	}
-	w, err := xproto.NewWindowId(p.c)
-	if err != nil {
-		return
+	if t.menuID == 0 {
+		w, ok := p.newTrayWindowIDLocked()
+		if !ok {
+			return
+		}
+		t.menuID = w
 	}
-	mask := uint32(xproto.EventMaskExposure | xproto.EventMaskButtonPress | xproto.EventMaskKeyPress | xproto.EventMaskFocusChange)
-	if xproto.CreateWindowChecked(p.c, screen.RootDepth, w, p.root, x, y, width, height, 1, xproto.WindowClassInputOutput, screen.RootVisual,
-		xproto.CwBackPixel|xproto.CwOverrideRedirect|xproto.CwEventMask, []uint32{screen.WhitePixel, 1, mask}).Check() != nil {
-		return
+	w := t.menuID
+	if !t.menuExists {
+		mask := uint32(xproto.EventMaskExposure | xproto.EventMaskButtonPress | xproto.EventMaskKeyPress | xproto.EventMaskFocusChange | xproto.EventMaskStructureNotify)
+		if xproto.CreateWindowChecked(p.c, screen.RootDepth, w, p.root, x, y, width, height, 1, xproto.WindowClassInputOutput, screen.RootVisual,
+			xproto.CwBackPixel|xproto.CwOverrideRedirect|xproto.CwEventMask, []uint32{screen.WhitePixel, 1, mask}).Check() != nil {
+			return
+		}
+		t.menuExists = true
+	} else {
+		if xproto.ConfigureWindowChecked(p.c, w, xproto.ConfigWindowX|xproto.ConfigWindowY,
+			[]uint32{uint32(int32(x)), uint32(int32(y))}).Check() != nil {
+			return
+		}
 	}
 	if xproto.MapWindowChecked(p.c, w).Check() != nil || xproto.SetInputFocusChecked(p.c, xproto.InputFocusParent, w, 0).Check() != nil {
-		_ = xproto.DestroyWindowChecked(p.c, w).Check()
+		_ = xproto.UnmapWindowChecked(p.c, w).Check()
 		return
 	}
 	t.menu, t.previous, t.selected = w, r.Focus, 0
@@ -389,7 +507,8 @@ func (p *Adapter) trayKeyLocked(e xproto.KeyPressEvent) {
 	}
 }
 func (p *Adapter) trayDestroyLocked(w xproto.Window) {
-	if w == p.tray.menu {
+	if w != 0 && w == p.tray.menuID {
+		p.tray.menuExists = false
 		p.tray.menu, p.tray.previous = 0, 0
 	}
 	if w == p.tray.icon && w != 0 {
@@ -427,7 +546,10 @@ func (p *Adapter) trayEventLocked(ev xgb.Event) {
 		}
 	case xproto.FocusOutEvent:
 		if e.Event == t.menu && t.menu != 0 {
-			p.closeMenuLocked()
+			focus, err := xproto.GetInputFocus(p.c).Reply()
+			if err == nil && focus != nil && focus.Focus != t.menu {
+				p.closeMenuLocked()
+			}
 		}
 	}
 }

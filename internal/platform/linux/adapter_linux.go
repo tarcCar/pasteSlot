@@ -38,9 +38,13 @@ type Adapter struct {
 	opMu                                                              sync.Mutex
 	mu                                                                sync.Mutex
 	closed, hotClosed, hotStreamClosed, trayClosed, trayStarted, dead bool
-	fixes, clipWatching, clipKnown                                    bool
+	fixes, clipWatching, clipKnown, clipInvalid                       bool
 	clip                                                              selectionStamp
-	barriers                                                          map[xproto.Window]chan struct{}
+	barrierMu                                                         sync.Mutex
+	barrierWindow                                                     xproto.Window
+	barrierReply                                                      chan struct{}
+	barrierBroken                                                     bool
+	allocateWindow                                                    func() (xproto.Window, bool)
 	grabbed                                                           bool
 	grabGeneration                                                    uint64
 	bindings                                                          map[platform.HotkeyAction]binding
@@ -52,7 +56,7 @@ type Adapter struct {
 	trayCtl                                                           trayControl
 	changed                                                           chan struct{}
 	done                                                              chan struct{}
-	requests                                                          map[xproto.Window]chan xgb.Event
+	requests                                                          map[xproto.Window]*requestSlot
 	serving                                                           []byte
 	owns, expectOwn                                                   bool
 }
@@ -136,9 +140,8 @@ func newAdapter(c *xgb.Conn) (*Adapter, error) {
 	}
 	p := &Adapter{c: c, root: screen.Root, window: w, a: at, keyboard: k, fixes: initFixes(c), bindings: make(map[platform.HotkeyAction]binding),
 		targets: make(map[platform.TargetToken]target), hotEvents: make(chan platform.HotkeyEvent, 16),
-		changed: make(chan struct{}), done: make(chan struct{}), requests: make(map[xproto.Window]chan xgb.Event), barriers: make(map[xproto.Window]chan struct{})}
+		changed: make(chan struct{}), done: make(chan struct{}), requests: make(map[xproto.Window]*requestSlot)}
 	p.trayCtl = newTrayControl()
-	p.clipWatching = p.watchClipboard()
 	go p.events()
 	return p, nil
 }
@@ -205,6 +208,11 @@ func (p *Adapter) events() {
 					}
 					p.signalLocked()
 				}
+			}
+		case xproto.SelectionClearEvent:
+			if e.Owner == p.window && e.Selection == p.a.clipboard {
+				p.owns = false
+				p.serving = nil
 			}
 		case xproto.SelectionRequestEvent:
 			if e.Selection == p.a.clipboard && e.Owner == p.window && p.owns {
@@ -493,8 +501,7 @@ func (p *Adapter) waitReleased(ctx context.Context) error {
 		}
 	}
 }
-func (p *Adapter) PasteText(ctx context.Context, token platform.TargetToken, text string) (platform.PasteResult, error) {
-	var result platform.PasteResult
+func (p *Adapter) PasteText(ctx context.Context, token platform.TargetToken, text string) (result platform.PasteResult, err error) {
 	if err := contextError(ctx, platform.CapabilityPaste, "paste"); err != nil {
 		return result, err
 	}
@@ -522,6 +529,14 @@ func (p *Adapter) PasteText(ctx context.Context, token platform.TargetToken, tex
 	if err := p.focusTarget(ctx, token); err != nil {
 		return result, err
 	}
+	if !p.beginClipboard() {
+		return result, failure(platform.CapabilityPaste, "clipboard notifications", platform.FailureUnsupported)
+	}
+	defer func() {
+		if !p.endClipboard() && err == nil {
+			err = failure(platform.CapabilityPaste, "clipboard notifications", platform.FailureFailed)
+		}
+	}()
 	snap, err := p.snapshot(ctx)
 	if err != nil {
 		return result, err
@@ -572,6 +587,7 @@ func (p *Adapter) Close() error {
 	}
 	clear(p.bindings)
 	p.closeTrayLocked()
+	p.closeResourcesLocked()
 	if p.owns {
 		_ = claimSelection(p.c, 0, p.a.clipboard, p.window)
 	}

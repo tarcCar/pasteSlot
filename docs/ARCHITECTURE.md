@@ -242,3 +242,11 @@ and a latest-state change channel. The X11 adapter reports host loss and
 docking failures and retries transient docking failures with bounded delays.
 A successful docking request is reported as available. Desktop embedding is
 verified separately in the isolated lab. Coordinator integration remains open.
+
+Clipboard notifications are scoped to explicit paste and restoration.
+Unsubscription is followed by an event fence before the next operation.
+A persistent fence window and a bounded requestor pool prevent per-paste XID
+growth. Cancelled requestors remain quarantined until their responses finish
+and a fence drains earlier events. An unresponsive owner can exhaust the pool.
+Tray menus retain their window, and icon IDs are reused after a fence when the
+host destroys or replaces the icon. A failed fence prevents unsafe reuse.

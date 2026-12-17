@@ -108,6 +108,9 @@ type testClient struct {
 	k                                 keyboard
 	pasted                            chan []byte
 	extra, stall, change, incr, steal atomic.Bool
+	holdRequests                      atomic.Bool
+	held                              chan xproto.SelectionRequestEvent
+	deletes                           chan xproto.PropertyNotifyEvent
 	text                              atomic.Value
 	delayPaste                        atomic.Int64
 	pressed                           chan struct{}
@@ -137,6 +140,8 @@ func newClient(t *testing.T) *testClient {
 	}
 	f := &testClient{c: c, w: w, a: a, k: k, pasted: make(chan []byte, 8), done: make(chan struct{})}
 	f.pressed = make(chan struct{}, 8)
+	f.held = make(chan xproto.SelectionRequestEvent, 16)
+	f.deletes = make(chan xproto.PropertyNotifyEvent, 32)
 	f.text.Store("synthetic previous")
 	go f.run()
 	return f
@@ -188,6 +193,12 @@ func (f *testClient) run() {
 				}
 			}
 		case xproto.PropertyNotifyEvent:
+			if e.State == xproto.PropertyDelete {
+				select {
+				case f.deletes <- e:
+				default:
+				}
+			}
 			if e.State != xproto.PropertyDelete {
 				continue
 			}
@@ -205,6 +216,13 @@ func (f *testClient) run() {
 			}
 			_ = xproto.ChangePropertyChecked(f.c, xproto.PropModeReplace, e.Window, e.Atom, tr.kind, tr.format, uint32(len(data))/(uint32(tr.format)/8), data).Check()
 		case xproto.SelectionRequestEvent:
+			if f.holdRequests.Load() && e.Selection == f.a.clipboard && e.Owner == f.w {
+				select {
+				case f.held <- e:
+				default:
+				}
+				continue
+			}
 			if e.Selection != f.a.clipboard || e.Owner != f.w || f.stall.Load() {
 				continue
 			}

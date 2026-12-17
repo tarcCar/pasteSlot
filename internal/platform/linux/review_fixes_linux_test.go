@@ -87,6 +87,10 @@ func TestPrivateCommitRejectsQueuedReacquisitionAndFocusChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
+	if !p.beginClipboard() {
+		t.Fatal("clipboard subscription unavailable")
+	}
+	defer p.endClipboard()
 	token, err := p.Capture(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -238,9 +242,7 @@ func TestPrivateTrayStatusAndRetry(t *testing.T) {
 	p.clearTrayResourcesLocked()
 	p.reconcileTrayLocked()
 	p.mu.Unlock()
-	if source.Status().State != platform.TrayFailed {
-		t.Fatal("failed docking not surfaced")
-	}
+	waitState(t, func() bool { return source.Status().State == platform.TrayFailed })
 	if err := tray.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -310,11 +312,18 @@ func TestPrivateBarrierTimeoutAndMissingEvidence(t *testing.T) {
 	}
 	root := xproto.Setup(c).DefaultScreen(c).Root
 	// No event consumer acknowledges this barrier.
-	p := &Adapter{c: c, root: root, a: a, barriers: make(map[xproto.Window]chan struct{}), done: make(chan struct{})}
+	p := &Adapter{c: c, root: root, a: a, done: make(chan struct{})}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	if p.barrier(ctx) {
 		t.Fatal("unacknowledged barrier accepted")
+	}
+	w := p.barrierWindow
+	p.mu.Lock()
+	p.barrierEventLocked(xproto.PropertyNotifyEvent{Window: w, Atom: a.property, State: xproto.PropertyNewValue})
+	p.mu.Unlock()
+	if w == 0 || !p.barrierBroken || p.barrier(context.Background()) || p.barrierWindow != w {
+		t.Fatal("late acknowledgement reused a failed barrier")
 	}
 	if _, ok := p.stamp(context.Background()); ok {
 		t.Fatal("missing XFixes evidence accepted")

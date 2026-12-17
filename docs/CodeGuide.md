@@ -209,3 +209,9 @@ When integrating an optional TrayStatusSource, read its current status and
 consume its changes alongside tray actions. The change channel retains the
 latest status for slow consumers. Surface unavailable or failed states without
 including clipboard or slot contents.
+
+Scope X11 clipboard notifications to explicit paste and restoration.
+Fence queued notifications before resubscribing. Retain a cancelled requestor
+until its response and any INCR transfer finish. Fence events before reuse.
+If the fence fails or the pool is exhausted, decline safely. Keep tray IDs
+bounded and fence earlier events before recreating a destroyed icon.

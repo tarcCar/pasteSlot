@@ -90,29 +90,15 @@ func readProperty(c *xgb.Conn, w xproto.Window, a xproto.Atom, remove bool) (pro
 	}
 	return property{r.Type, r.Format, r.Value}, true
 }
-func (p *Adapter) routeRequestLocked(ev xgb.Event) {
-	var w xproto.Window
-	switch e := ev.(type) {
-	case xproto.SelectionNotifyEvent:
-		w = e.Requestor
-	case xproto.PropertyNotifyEvent:
-		w = e.Window
-	default:
-		return
-	}
-	if ch := p.requests[w]; ch != nil {
-		select {
-		case ch <- ev:
-		default:
-		}
-	}
-}
 func (p *Adapter) readSelection(ctx context.Context, selection, target xproto.Atom) (property, bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	if ctx.Err() != nil {
+		return property{}, false
+	}
 	p.mu.Lock()
 	if p.closed || p.dead {
 		p.mu.Unlock()
@@ -123,27 +109,18 @@ func (p *Adapter) readSelection(ctx context.Context, selection, target xproto.At
 		p.mu.Unlock()
 		return property{}, false
 	}
-	w, err := xproto.NewWindowId(p.c)
-	if err != nil || xproto.CreateWindowChecked(p.c, 0, w, p.root, 0, 0, 1, 1, 0, xproto.WindowClassInputOnly, 0, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange}).Check() != nil {
+	slot := p.acquireRequestLocked(selection, target)
+	if slot == nil {
 		p.mu.Unlock()
 		return property{}, false
 	}
-	ch := make(chan xgb.Event, 128)
-	p.requests[w] = ch
-	err = xproto.ConvertSelectionChecked(p.c, w, selection, target, p.a.property, 0).Check()
+	err = xproto.ConvertSelectionChecked(p.c, slot.window, selection, target, p.a.property, 0).Check()
 	p.mu.Unlock()
-	defer func() {
-		p.mu.Lock()
-		delete(p.requests, w)
-		if !p.closed && !p.dead {
-			_ = xproto.DestroyWindowChecked(p.c, w).Check()
-		}
-		p.mu.Unlock()
-	}()
+	complete, incremental := err != nil, false
+	defer func() { p.releaseRequest(slot, complete, incremental) }()
 	if err != nil {
 		return property{}, false
 	}
-	incremental := false
 	var result property
 	for {
 		select {
@@ -151,41 +128,57 @@ func (p *Adapter) readSelection(ctx context.Context, selection, target xproto.At
 			return property{}, false
 		case <-p.done:
 			return property{}, false
-		case ev := <-ch:
+		case ev := <-slot.events:
 			switch e := ev.(type) {
 			case xproto.SelectionNotifyEvent:
-				if e.Selection != selection || e.Target != target || e.Requestor != w {
+				if e.Selection != selection || e.Target != target || e.Requestor != slot.window || incremental {
 					continue
 				}
-				if e.Property != p.a.property || incremental {
+				if e.Property == 0 {
+					complete = true
 					return property{}, false
 				}
-				v, ok := readProperty(p.c, w, p.a.property, false)
+				if e.Property != p.a.property {
+					continue
+				}
+				kind, _, ok := p.propertySize(slot.window)
+				if !ok || kind == 0 {
+					return property{}, false
+				}
+				if kind == p.a.incr {
+					incremental = true
+					v, valid := readProperty(p.c, slot.window, p.a.property, false)
+					if xproto.DeletePropertyChecked(p.c, slot.window, p.a.property).Check() != nil {
+						return property{}, false
+					}
+					if !valid || v.format != 32 || len(v.data) != 4 || binary.LittleEndian.Uint32(v.data) > maxSelectionBytes {
+						return property{}, false
+					}
+					continue
+				}
+				complete = true
+				v, ok := readProperty(p.c, slot.window, p.a.property, false)
 				if !ok {
 					return property{}, false
-				}
-				if v.kind == p.a.incr {
-					if v.format != 32 || len(v.data) != 4 || binary.LittleEndian.Uint32(v.data) > maxSelectionBytes {
-						return property{}, false
-					}
-					incremental = true
-					if xproto.DeletePropertyChecked(p.c, w, p.a.property).Check() != nil {
-						return property{}, false
-					}
-					continue
 				}
 				current, err := selectionOwner(p.c, selection)
-				return v, err == nil && current == owner && v.kind != 0
+				return v, err == nil && current == owner
 			case xproto.PropertyNotifyEvent:
-				if !incremental || e.Window != w || e.Atom != p.a.property || e.State != xproto.PropertyNewValue {
+				if !incremental || e.Window != slot.window || e.Atom != p.a.property || e.State != xproto.PropertyNewValue {
 					continue
 				}
-				v, ok := readProperty(p.c, w, p.a.property, true)
+				v, ok := readProperty(p.c, slot.window, p.a.property, true)
 				if !ok {
+					// A too-large chunk still needs an acknowledgement so the
+					// quarantined transfer can reach its terminal chunk.
+					_ = xproto.DeletePropertyChecked(p.c, slot.window, p.a.property).Check()
 					return property{}, false
 				}
 				if v.kind == 0 {
 					continue
+				}
+				if len(v.data) == 0 {
+					complete = true
 				}
 				expected := target
 				if target == p.a.targets {
@@ -196,6 +189,7 @@ func (p *Adapter) readSelection(ctx context.Context, selection, target xproto.At
 				}
 				result.kind, result.format = v.kind, v.format
 				if len(v.data) == 0 {
+					complete = true
 					current, err := selectionOwner(p.c, selection)
 					return result, err == nil && current == owner
 				}
