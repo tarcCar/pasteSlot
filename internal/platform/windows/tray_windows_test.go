@@ -8,6 +8,16 @@ import (
 	contract "pasteslot/internal/platform"
 )
 
+func TestLoadPasteSlotIcon(t *testing.T) {
+	icon, err := loadPasteSlotIcon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := releaseTrayIcon(icon); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestIsTrayMenuEvent(t *testing.T) {
 	for _, event := range []uint32{wmRButtonUp, wmContextMenu, wmLButtonUp, wmLButtonDbl, wmSelect, wmKeySelect} {
 		if !isTrayMenuEvent(event) {

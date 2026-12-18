@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/golang-gui/goui/layout"
 	"github.com/golang-gui/goui/ui"
 
 	"pasteslot/internal/config"
@@ -171,6 +172,7 @@ type SettingsFields struct {
 	SaveModifiers                 ui.State[string]
 	SaveKey                       ui.State[string]
 	ConfirmOverwrite              ui.State[bool]
+	Theme                         ui.State[string]
 	StartOnLogin                  ui.State[bool]
 	Status                        ui.State[string]
 	StartupChanged                bool
@@ -197,6 +199,7 @@ func NewSettingsFields(cfg config.Config) *SettingsFields {
 		SaveModifiers:    ui.MakeState(formatModifiers(cfg.Shortcuts.Save.Modifiers)),
 		SaveKey:          ui.MakeState(cfg.Shortcuts.Save.Key),
 		ConfirmOverwrite: ui.MakeState(cfg.Settings.ConfirmOverwrite),
+		Theme:            ui.MakeState(string(cfg.Settings.Theme)),
 		StartOnLogin:     ui.MakeState(cfg.Settings.StartOnLogin),
 		Status:           ui.MakeState(""),
 		startupMessage:   startupUnavailableMessage,
@@ -265,75 +268,109 @@ func settingsView(session *SettingsSession, fields *SettingsFields, onCancel fun
 	if len(fields.Slots) != len(session.Draft().Slots) {
 		return nil, errors.New("ui: settings fields do not match the configuration")
 	}
+	section := ui.MakeState(0)
+	selected := ui.MakeState(0)
 	return ui.Build(func() ui.View {
-		rows := []ui.View{ui.Label("Settings"), ui.Label("Slots"), privacyNotice()}
-		for i := range fields.Slots {
-			slot := &fields.Slots[i]
-			rows = append(rows,
-				ui.Label(fmt.Sprintf("Slot %d — %s", i+1, slot.ID)),
-				ui.Label("Name"), ui.TextInput().BindText(&slot.Name),
-				ui.Label("Text"), ui.ScrollView(ui.TextView().BindText(&slot.Text)),
-				ui.Label("Quick key (one letter or digit)"), ui.TextInput().BindText(&slot.QuickKey),
-			)
+		tabs := []ui.View{}
+		for i, name := range []string{"Slots", "Shortcuts", "Preferences"} {
+			index := i
+			tabs = append(tabs, action(name, section.Get() == i, func() { section.Set(index) }))
 		}
-		rows = append(rows,
-			ui.Label("Paste shortcut"),
-			ui.Label("Modifiers (for example: ctrl+shift)"), ui.TextInput().BindText(&fields.PasteModifiers),
-			ui.Label("Key"), ui.TextInput().BindText(&fields.PasteKey),
-			ui.Label("Save shortcut"),
-			ui.Label("Modifiers (for example: ctrl+shift)"), ui.TextInput().BindText(&fields.SaveModifiers),
-			ui.Label("Key"), ui.TextInput().BindText(&fields.SaveKey),
-			ui.Button(overwriteButtonLabel(fields.ConfirmOverwrite.Get())).OnClick(func() {
-				fields.ConfirmOverwrite.Set(!fields.ConfirmOverwrite.Peek())
-			}),
-			startupSettingsView(fields),
+		var content ui.View
+		switch section.Get() {
+		case 0:
+			list := []ui.View{}
+			for i := range fields.Slots {
+				index := i
+				name := fields.Slots[i].Name.Get()
+				if name == "" {
+					name = fmt.Sprintf("Slot %d", i+1)
+				}
+				list = append(list, action(name, selected.Get() == i, func() { selected.Set(index) }))
+			}
+			index := selected.Get()
+			if index >= 0 && index < len(fields.Slots) {
+				slot := &fields.Slots[index]
+				editor := ui.HBox(
+					ui.ScrollView(ui.VBox(list...).Spacing(6).CrossAlign(layout.CrossStretch)).Direction(ui.ScrollVertical).MinWidth(155).MainWeight(0),
+					ui.VBox(heading("Edit slot"), secondary("Name"), ui.TextInput().BindText(&slot.Name),
+						secondary("Text"), ui.ScrollView(ui.TextView().BindText(&slot.Text)).Style("text-view").MinHeight(160),
+						secondary("Quick key · one letter or digit"), ui.TextInput().BindText(&slot.QuickKey)).Spacing(8).MainWeight(1).CrossAlign(layout.CrossStretch),
+				).Spacing(16).CrossAlign(layout.CrossStretch)
+				content = ui.VBox(privacyNotice(), editor).Spacing(12).CrossAlign(layout.CrossStretch)
+			} else {
+				content = secondary("No slots configured.")
+			}
+		case 1:
+			content = ui.VBox(heading("Global shortcuts"), secondary("Paste · modifiers and key"),
+				ui.HBox(ui.TextInput().BindText(&fields.PasteModifiers), ui.TextInput().BindText(&fields.PasteKey)).Spacing(8),
+				secondary("Save selected text · modifiers and key"),
+				ui.HBox(ui.TextInput().BindText(&fields.SaveModifiers), ui.TextInput().BindText(&fields.SaveKey)).Spacing(8),
+				secondary("Example modifiers · ctrl+shift")).Spacing(12)
+		case 2:
+			themes := []ui.View{}
+			for _, theme := range []config.Theme{config.ThemeDark, config.ThemeLight, config.ThemeSystem} {
+				value := string(theme)
+				themes = append(themes, action(strings.ToUpper(value[:1])+value[1:], fields.Theme.Get() == value, func() { fields.Theme.Set(value) }))
+			}
+			content = ui.VBox(heading("Appearance"), ui.HBox(themes...).Spacing(8),
+				ui.Button(overwriteButtonLabel(fields.ConfirmOverwrite.Get())).OnClick(func() {
+					fields.ConfirmOverwrite.Set(!fields.ConfirmOverwrite.Peek())
+				}), startupSettingsView(fields)).Spacing(12)
+		}
+		if section.Get() != 0 {
+			content = ui.ScrollView(content).Direction(ui.ScrollVertical)
+		}
+		return ui.VBox(heading("Settings"), ui.HBox(tabs...).Spacing(8),
+			ui.VBox(content).MainWeight(1).CrossAlign(layout.CrossStretch),
 			ui.Label().BindText(&fields.Status),
-			ui.Button("Save settings").OnClick(func() {
-				if submit != nil && session.Saving() {
-					fields.Status.Set(settingsSavingMessage)
-					return
-				}
-				candidate := session.Draft()
-				if !applyFields(&candidate, fields) {
-					fields.Status.Set(settingsValidationMessage)
-					return
-				}
-				session.SetDraft(candidate)
-				if submit != nil {
-					candidate, err := session.BeginSave()
-					if err != nil {
-						fields.Status.Set(session.Status())
+			ui.HBox(
+				ui.Button("Save settings").Style("primary").Padding(10).OnClick(func() {
+					if submit != nil && session.Saving() {
+						fields.Status.Set(settingsSavingMessage)
 						return
 					}
-					fields.Status.Set(session.Status())
-					submit(candidate, func(succeeded bool, message string) {
-						session.CompleteSave(candidate, succeeded, message)
-						if succeeded {
-							fields.acceptStartupChange()
+					candidate := session.Draft()
+					if !applyFields(&candidate, fields) {
+						fields.Status.Set(settingsValidationMessage)
+						return
+					}
+					session.SetDraft(candidate)
+					if submit != nil {
+						candidate, err := session.BeginSave()
+						if err != nil {
+							fields.Status.Set(session.Status())
+							return
 						}
 						fields.Status.Set(session.Status())
-					})
-					return
-				}
-				if err := session.Save(); err == nil {
-					fields.acceptStartupChange()
-				}
-				fields.Status.Set(session.Status())
-			}),
-			ui.Button("Cancel").OnClick(func() {
-				if session.Saving() {
-					fields.Status.Set("Settings are still being applied. Wait for the result before canceling.")
-					return
-				}
-				session.Cancel()
-				resetSettingsFields(fields, session.Draft())
-				fields.Status.Set(session.Status())
-				if onCancel != nil {
-					onCancel()
-				}
-			}),
-		)
-		return ui.ScrollView(ui.VBox(rows...).Spacing(8).Padding(16))
+						submit(candidate, func(succeeded bool, message string) {
+							session.CompleteSave(candidate, succeeded, message)
+							if succeeded {
+								fields.acceptStartupChange()
+							}
+							fields.Status.Set(session.Status())
+						})
+						return
+					}
+					if err := session.Save(); err == nil {
+						fields.acceptStartupChange()
+					}
+					fields.Status.Set(session.Status())
+				}),
+				ui.Button("Cancel").Padding(10).OnClick(func() {
+					if session.Saving() {
+						fields.Status.Set("Settings are still being applied. Wait for the result before canceling.")
+						return
+					}
+					session.Cancel()
+					resetSettingsFields(fields, session.Draft())
+					fields.Status.Set(session.Status())
+					if onCancel != nil {
+						onCancel()
+					}
+				}),
+			).Spacing(8),
+		).Spacing(12).Padding(20).CrossAlign(layout.CrossStretch)
 	}), nil
 }
 
@@ -354,6 +391,7 @@ func resetSettingsFields(fields *SettingsFields, cfg config.Config) {
 	fields.SaveModifiers.Set(formatModifiers(cfg.Shortcuts.Save.Modifiers))
 	fields.SaveKey.Set(cfg.Shortcuts.Save.Key)
 	fields.ConfirmOverwrite.Set(cfg.Settings.ConfirmOverwrite)
+	fields.Theme.Set(string(cfg.Settings.Theme))
 	fields.StartOnLogin.Set(fields.startupInitially)
 	fields.StartupChanged = false
 	fields.startupMismatch = fields.startupInitiallyMismatch()
@@ -393,6 +431,7 @@ func applyFields(candidate *config.Config, fields *SettingsFields) bool {
 	candidate.Shortcuts.Paste = config.Shortcut{Modifiers: pasteModifiers, Key: normalizeKey(fields.PasteKey.Peek())}
 	candidate.Shortcuts.Save = config.Shortcut{Modifiers: saveModifiers, Key: normalizeKey(fields.SaveKey.Peek())}
 	candidate.Settings.ConfirmOverwrite = fields.ConfirmOverwrite.Peek()
+	candidate.Settings.Theme = config.Theme(fields.Theme.Peek())
 	if fields.startupSupported && fields.StartupChanged {
 		candidate.Settings.StartOnLogin = fields.StartOnLogin.Peek()
 	}

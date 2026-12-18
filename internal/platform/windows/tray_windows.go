@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	contract "pasteslot/internal/platform"
+	winicon "pasteslot/packaging/windows"
 )
 
 const (
@@ -33,7 +34,9 @@ const (
 	tpmReturnCmd   = 0x100
 	mfString       = 0
 	mfSeparator    = 0x800
-	idiApplication = 32512
+	smCXSmIcon     = 49
+	smCYSmIcon     = 50
+	iconVersion    = 0x00030000
 	trayIconID     = 1
 	menuSettings   = 1001
 	menuPaste      = 1002
@@ -76,30 +79,32 @@ type notifyIconData struct {
 }
 
 var (
-	trayUser32          = syscall.NewLazyDLL("user32.dll")
-	trayShell32         = syscall.NewLazyDLL("shell32.dll")
-	trayKernel32        = syscall.NewLazyDLL("kernel32.dll")
-	registerClassEx     = trayUser32.NewProc("RegisterClassExW")
-	createWindowEx      = trayUser32.NewProc("CreateWindowExW")
-	defWindowProc       = trayUser32.NewProc("DefWindowProcW")
-	getMessage          = trayUser32.NewProc("GetMessageW")
-	translateMessage    = trayUser32.NewProc("TranslateMessage")
-	dispatchMessage     = trayUser32.NewProc("DispatchMessageW")
-	destroyWindow       = trayUser32.NewProc("DestroyWindow")
-	postMessage         = trayUser32.NewProc("PostMessageW")
-	postQuitMessage     = trayUser32.NewProc("PostQuitMessage")
-	createPopupMenu     = trayUser32.NewProc("CreatePopupMenu")
-	appendMenu          = trayUser32.NewProc("AppendMenuW")
-	trackPopupMenu      = trayUser32.NewProc("TrackPopupMenu")
-	destroyMenu         = trayUser32.NewProc("DestroyMenu")
-	setForegroundWindow = trayUser32.NewProc("SetForegroundWindow")
-	loadIcon            = trayUser32.NewProc("LoadIconW")
-	getCursorPos        = trayUser32.NewProc("GetCursorPos")
-	unregisterClass     = trayUser32.NewProc("UnregisterClassW")
-	shellNotifyIcon     = trayShell32.NewProc("Shell_NotifyIconW")
-	getModuleHandle     = trayKernel32.NewProc("GetModuleHandleW")
-	trayWindows         sync.Map
-	trayCallback        = syscall.NewCallback(trayWindowProc)
+	trayUser32             = syscall.NewLazyDLL("user32.dll")
+	trayShell32            = syscall.NewLazyDLL("shell32.dll")
+	trayKernel32           = syscall.NewLazyDLL("kernel32.dll")
+	registerClassEx        = trayUser32.NewProc("RegisterClassExW")
+	createWindowEx         = trayUser32.NewProc("CreateWindowExW")
+	defWindowProc          = trayUser32.NewProc("DefWindowProcW")
+	getMessage             = trayUser32.NewProc("GetMessageW")
+	translateMessage       = trayUser32.NewProc("TranslateMessage")
+	dispatchMessage        = trayUser32.NewProc("DispatchMessageW")
+	destroyWindow          = trayUser32.NewProc("DestroyWindow")
+	postMessage            = trayUser32.NewProc("PostMessageW")
+	postQuitMessage        = trayUser32.NewProc("PostQuitMessage")
+	createPopupMenu        = trayUser32.NewProc("CreatePopupMenu")
+	appendMenu             = trayUser32.NewProc("AppendMenuW")
+	trackPopupMenu         = trayUser32.NewProc("TrackPopupMenu")
+	destroyMenu            = trayUser32.NewProc("DestroyMenu")
+	setForegroundWindow    = trayUser32.NewProc("SetForegroundWindow")
+	createIconFromResource = trayUser32.NewProc("CreateIconFromResourceEx")
+	destroyIcon            = trayUser32.NewProc("DestroyIcon")
+	getSystemMetrics       = trayUser32.NewProc("GetSystemMetrics")
+	getCursorPos           = trayUser32.NewProc("GetCursorPos")
+	unregisterClass        = trayUser32.NewProc("UnregisterClassW")
+	shellNotifyIcon        = trayShell32.NewProc("Shell_NotifyIconW")
+	getModuleHandle        = trayKernel32.NewProc("GetModuleHandleW")
+	trayWindows            sync.Map
+	trayCallback           = syscall.NewCallback(trayWindowProc)
 )
 
 // Tray owns one notification-area icon and its native message thread.
@@ -153,6 +158,7 @@ func (t *Tray) messageThread() {
 type win32TrayOperations struct {
 	hwnd      uintptr
 	menu      uintptr
+	icon      uintptr
 	instance  uintptr
 	className *uint16
 	data      notifyIconData
@@ -192,17 +198,38 @@ func (o *win32TrayOperations) createMenu(dispatch func(contract.TrayAction)) err
 }
 
 func (o *win32TrayOperations) addIcon() error {
-	icon, _, e := loadIcon.Call(0, idiApplication)
-	if icon == 0 {
-		return nativeError("LoadIconW", e)
+	icon, err := loadPasteSlotIcon()
+	if err != nil {
+		return err
 	}
 	o.data = notifyIconData{size: uint32(unsafe.Sizeof(notifyIconData{})), hwnd: o.hwnd, id: trayIconID, flags: nifMessage | nifIcon | nifTip, callbackMessage: wmAppTray, icon: icon}
 	copy(o.data.tip[:], syscall.StringToUTF16("PasteSlot"))
 	r, _, e := shellNotifyIcon.Call(nimAdd, uintptr(unsafe.Pointer(&o.data)))
 	if r == 0 {
-		return nativeError("Shell_NotifyIconW(NIM_ADD)", e)
+		return errors.Join(nativeError("Shell_NotifyIconW(NIM_ADD)", e), releaseTrayIcon(icon))
 	}
+	o.icon = icon
 	return nil
+}
+
+func loadPasteSlotIcon() (uintptr, error) {
+	width, _, _ := getSystemMetrics.Call(smCXSmIcon)
+	height, _, _ := getSystemMetrics.Call(smCYSmIcon)
+	if width == 0 || height == 0 {
+		return 0, errors.New("Windows small icon size unavailable")
+	}
+	data, err := winicon.Image(int(width))
+	if err != nil {
+		return 0, fmt.Errorf("load PasteSlot icon: %w", err)
+	}
+	// Windows requires a DWORD-aligned resource buffer. Keep the copied image
+	// alive through the call, then own the HICON until the tray is removed.
+	icon, _, e := createIconFromResource.Call(uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), 1, iconVersion, width, height, 0)
+	runtime.KeepAlive(data)
+	if icon == 0 {
+		return 0, nativeError("CreateIconFromResourceEx", e)
+	}
+	return icon, nil
 }
 
 func (o *win32TrayOperations) run() error {
@@ -231,8 +258,21 @@ func (o *win32TrayOperations) requestClose() error {
 
 func (o *win32TrayOperations) deleteIcon() error {
 	r, _, e := shellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(&o.data)))
+	var err error
 	if r == 0 {
-		return nativeError("Shell_NotifyIconW(NIM_DELETE)", e)
+		err = nativeError("Shell_NotifyIconW(NIM_DELETE)", e)
+	}
+	err = errors.Join(err, releaseTrayIcon(o.icon))
+	o.icon = 0
+	return err
+}
+
+func releaseTrayIcon(icon uintptr) error {
+	if icon == 0 {
+		return nil
+	}
+	if r, _, e := destroyIcon.Call(icon); r == 0 {
+		return nativeError("DestroyIcon", e)
 	}
 	return nil
 }

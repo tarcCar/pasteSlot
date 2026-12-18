@@ -71,7 +71,8 @@ Regeneration requires MinGW-w64 GNU `windres` and its C preprocessor on PATH.
 GNU binutils is GPL-licensed and is a generation-time tool only. Commit the
 updated ICO and `cmd/pasteslot/resource_windows_amd64.syso` with the source.
 Ordinary Go builds use the checked-in resource and need no resource compiler.
-The executable icon does not change the native tray icon.
+The Windows tray also uses this ICO. Rebuilding PasteSlot includes the updated
+tray artwork directly from `packaging/windows/pasteslot.ico`.
 
 ## Current source layout
 

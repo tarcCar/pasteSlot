@@ -51,7 +51,7 @@ On Windows, PasteSlot preserves an empty clipboard or a Unicode-text-only clipbo
 
 - Support a documented initial set of ten quick slots (`1`–`9`, `0`), with stable IDs, editable names, text, and configurable quick keys. A quick key is exactly one ASCII letter (`A`–`Z`, case-insensitive) or digit (`0`–`9`); other values are invalid configuration and are preserved for recovery by the existing invalid-file behavior. The data model should not make ten a permanent architectural limit.
 - Version 1 uses a top-level `version`, `slots`, `shortcuts`, and `settings` object. Each slot has `id`, `name`, `text`, and `quick_key`; shortcut chords have portable `modifiers` and symbolic `key` fields. Modifier names are lowercase and ordered `ctrl`, `alt`, `shift`, `meta`; they are not OS key codes.
-- First-run defaults are ten empty slots named `Slot 1` through `Slot 10`, with stable IDs `slot-1` through `slot-10` and quick keys `1` through `9`, then `0`. The paste and save shortcuts default to Ctrl+Shift+V and Ctrl+Shift+C. Settings default to overwrite confirmation on, system theme, and start on login off. Theme values are `system`, `light`, or `dark`; a saved preference does not imply that every platform can apply it.
+- First-run defaults are ten empty slots named `Slot 1` through `Slot 10`, with stable IDs `slot-1` through `slot-10` and quick keys `1` through `9`, then `0`. The paste and save shortcuts default to Ctrl+Shift+V and Ctrl+Shift+C. Settings default to overwrite confirmation on, dark theme, and start on login off. Theme values are `system`, `light`, or `dark`. Existing saved preferences remain unchanged.
 - Persist slots and settings locally in one versioned JSON configuration file. Use atomic replacement (temporary file, flush/close, rename where supported) to reduce corruption risk.
 - Provide sensible defaults on first run. Create the data directory with user-only permissions where supported.
 - Validate schema, duplicate IDs, invalid/duplicate shortcuts, and malformed JSON. On invalid external edits, retain the last valid in-memory configuration, notify the user, and preserve the invalid file for recovery rather than overwriting it.
@@ -71,7 +71,7 @@ The following abbreviated JSON shows the version 1 field names and the first def
   },
   "settings": {
     "confirm_overwrite": true,
-    "theme": "system",
+    "theme": "dark",
     "start_on_login": false
   }
 }
@@ -90,6 +90,8 @@ The following abbreviated JSON shows the version 1 field names and the first def
 
 - Tray menu provides Open Settings, show/hide or open popup as appropriate, Start on Login toggle where supported, and Quit.
 - Settings permit editing slot name/text/key, shortcuts, overwrite confirmation, theme where supported, and startup behavior where supported.
+- The centered picker uses a compact window with keyboard selection, visible quick-key badges and scrolling. Save mode previews up to 120 Unicode characters from the verified capture while retaining the full text for saving. Search is outside the MVP.
+- Settings group Slots, Shortcuts and Preferences. Changes apply after a successful save. System appearance follows GOUI system settings when selected.
 - Tray and settings actions must reflect actual platform capability; unsupported actions are disabled with an explanation.
 - On Windows, Start on Login manages a product-owned value in the current user's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` key. Settings and app status shown after a tray action are based on the value read from Windows, not only the JSON preference. Windows may delay starting Run-key applications after sign-in; registration does not guarantee an exact launch time. If the executable is moved or the registered command points elsewhere, surface that mismatch and require an explicit repair or removal.
 

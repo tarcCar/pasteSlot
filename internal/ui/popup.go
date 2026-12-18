@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/golang-gui/goui/gui"
+	"github.com/golang-gui/goui/layout"
 	"github.com/golang-gui/goui/ui"
 
 	"pasteslot/internal/app"
@@ -18,6 +20,11 @@ const emptyPasteMessage = "Empty slots cannot be pasted. Choose a slot with save
 // on the stable ID delivered by onSelect. The optional cancel callback is
 // invoked by Escape and remains owned by the caller.
 func Popup(mode app.Mode, slots []config.Slot, onSelect func(slotID string), onCancel ...func()) (ui.View, error) {
+	return PopupWithCapture(mode, slots, "", onSelect, onCancel...)
+}
+
+// PopupWithCapture displays a bounded preview of an explicitly verified capture in save mode.
+func PopupWithCapture(mode app.Mode, slots []config.Slot, captured string, onSelect func(slotID string), onCancel ...func()) (ui.View, error) {
 	title, instruction, err := popupCopy(mode)
 	if err != nil {
 		return nil, err
@@ -25,26 +32,37 @@ func Popup(mode app.Mode, slots []config.Slot, onSelect func(slotID string), onC
 	cancel := firstCallback(onCancel)
 	copySlots := append([]config.Slot(nil), slots...)
 	active := ui.MakeState(initialSelection(len(copySlots)))
-	focused := ui.MakeState(false)
 
 	return ui.Build(func() ui.View {
 		activeIndex := active.Get()
-		isFocused := focused.Get()
-		rows := make([]ui.View, 0, len(copySlots)+3)
-		rows = append(rows, ui.Label(title), ui.Label(instruction))
-		if mode == app.ModePaste && hasEmptySlots(copySlots) {
-			rows = append(rows, ui.Label(emptyPasteMessage))
-		}
-		if mode == app.ModeSave {
-			rows = append(rows, privacyNotice())
-		}
+		rows := make([]ui.View, 0, len(copySlots)+1)
 		for i, slot := range copySlots {
-			label := slotLabel(slot)
-			if i == activeIndex {
-				label = activeLabel(label, isFocused)
+			name := slot.Name
+			if name == "" {
+				name = "Empty slot"
 			}
+			state := "Paste"
+			if slot.Text == "" {
+				state = "Empty slot"
+			}
+			if mode == app.ModeSave {
+				state = "Replace"
+				if slot.Text == "" {
+					state = "Save"
+				}
+			}
+			rowStyle := "row"
+			if i == activeIndex {
+				rowStyle = "selected-row"
+			}
+			marker := " "
+			if i == activeIndex {
+				marker = "▌"
+			}
+			content := ui.HBox(ui.Label(marker).Style("accent").MinWidth(8), badge(slot.QuickKey), ui.Label(name).MainWeight(1), secondary(state)).
+				Spacing(10).MinWidth(470).CrossAlign(layout.CrossCenter)
 			id := slot.ID
-			button := ui.Button(label).Focusable(false).OnClick(selectionHandlerFor(mode, copySlots, id, onSelect))
+			button := ui.Button().Content(content).Style(rowStyle).Padding(8).Focusable(false).OnClick(selectionHandlerFor(mode, copySlots, id, onSelect))
 			if mode == app.ModePaste && slot.Text == "" {
 				button.Enabled(false)
 			}
@@ -64,7 +82,21 @@ func Popup(mode app.Mode, slots []config.Slot, onSelect func(slotID string), onC
 				selectIndex(index, copySlots, mode, onSelect)
 			}))
 		}
-		return ui.VBox(rows...).Spacing(8).Padding(16).Focusable(true).OnFocus(func(value bool) { focused.Set(value) }).Shortcuts(bindings...)
+		header := ui.HBox(heading(title), badge("Esc")).Spacing(12).MainAlign(layout.MainSpaceBetween)
+		children := []ui.View{secondary("PasteSlot"), header, secondary(instruction)}
+		if mode == app.ModePaste && hasEmptySlots(copySlots) {
+			children = append(children, secondary(emptyPasteMessage))
+		}
+		if mode == app.ModeSave {
+			children = append(children, privacyNotice())
+		}
+		if mode == app.ModeSave && captured != "" {
+			children = append(children, ui.VBox(secondary("Captured text"), ui.Label(Preview(captured)).WrapMode(gui.WrapWordChar)).
+				Spacing(4).Padding(12).Style("inset").CrossAlign(layout.CrossStretch))
+		}
+		children = append(children, scrollRows(ui.VBox(rows...).Spacing(6).CrossAlign(layout.CrossStretch), activeIndex).MainWeight(1),
+			secondary("↑ ↓ Navigate    Enter Select    Esc Close"))
+		return ui.VBox(children...).ID("picker-focus").Spacing(12).Padding(20).CrossAlign(layout.CrossStretch).Focusable(true).Shortcuts(bindings...)
 	}), nil
 }
 

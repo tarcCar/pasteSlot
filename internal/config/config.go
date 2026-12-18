@@ -86,7 +86,7 @@ func Defaults() Config {
 		},
 		Settings: Settings{
 			ConfirmOverwrite: true,
-			Theme:            ThemeSystem,
+			Theme:            ThemeDark,
 			StartOnLogin:     false,
 		},
 	}

@@ -52,8 +52,8 @@ func TestDefaults(t *testing.T) {
 	if !got.Settings.ConfirmOverwrite {
 		t.Error("overwrite confirmation default = false, want true")
 	}
-	if got.Settings.Theme != ThemeSystem {
-		t.Errorf("theme default = %q, want %q", got.Settings.Theme, ThemeSystem)
+	if got.Settings.Theme != ThemeDark {
+		t.Errorf("theme default = %q, want %q", got.Settings.Theme, ThemeDark)
 	}
 	if got.Settings.StartOnLogin {
 		t.Error("start-on-login default = true, want false")

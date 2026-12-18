@@ -192,6 +192,15 @@ Tasks are ordered by dependency. Each implementation task should include focused
 
 - [ ] 6.5 Only declare Wayland support for tested combinations with documented capability limits.
 
+## UI redesign — 2026-12-17
+
+- [x] Add shared dark, light and system styles, compact picker and confirmation views, grouped settings and a status window. New configurations default to dark and existing preferences remain valid.
+- [x] Add tests for theme resolution, JSON round trips, failed and canceled theme edits, and Unicode preview bounds.
+- [x] Inspect Windows rendering and exercise an isolated acceptance profile. The Notepad trial verified save capture, full-text persistence, paste, arrow navigation, Escape, focus-loss dismissal, and a Light theme save and restart. A clipboard-format consent prompt was displayed and canceled without changing the slot.
+- [ ] Complete visual checks at 100%, 150% and 200% display scaling and the remaining native acceptance matrix. The consent continuation, overwrite dialog and system-theme change were not manually verified in this UI pass. The normal build retains its save gate.
+
+Automated checks on Windows passed `go test -count=1 ./internal/ui ./internal/app ./internal/config`, `go test -count=1 ./...`, `go test -count=1 -tags=pasteslot_save_acceptance ./...`, `go build ./...`, and `git diff --check`. The isolated native test used `go build -tags=pasteslot_save_acceptance` with a temporary application-data profile.
+
 ## Slot privacy warning
 
 - [x] Show the unencrypted plain-text warning in the slot editor and save picker without blocking input.

@@ -22,7 +22,8 @@ import (
 )
 
 const (
-	mainWindowID = "main"
+	mainWindowID   = "main"
+	pickerWindowID = "picker"
 )
 
 func main() {
@@ -78,7 +79,7 @@ func runOwned() error {
 		// for this prototype session and are never written over the file here.
 		initialConfig = config.Defaults()
 		firstRun = false
-		loadStatus = "Configuration could not be loaded; using defaults for this session. " + loadErr.Error()
+		loadStatus = "Configuration could not be loaded; using defaults for this session. Repair the file and restart."
 	}
 	startupManager := platform.NewStartupManager()
 	startupState, startupStateErr := startupManager.State(context.Background())
@@ -89,15 +90,14 @@ func runOwned() error {
 			return startTrayWithNotice(func() (trayRuntime, error) { return platform.StartTray() }, platform.ShowMessageBox)
 		},
 		func(hotkeys hotkeyRuntime, tray trayRuntime) error {
-			startupMessages := []string{fmt.Sprintf("Configuration path: %s", configPath)}
+			startupMessages := []string{}
 			if firstRun {
-				if windowsSaveAcceptancePassed {
-					loadStatus = fmt.Sprintf("First-run defaults ready (%d slots); save capture is enabled for the Windows acceptance run.", len(initialConfig.Slots))
-				} else {
-					loadStatus = fmt.Sprintf("First-run defaults ready (%d slots); selected-text saving is unavailable until Windows native acceptance is complete.", len(initialConfig.Slots))
-				}
+				loadStatus = fmt.Sprintf("First-run defaults ready (%d slots).", len(initialConfig.Slots))
 			}
 			startupMessages = append(startupMessages, loadStatus)
+			if !windowsSaveAcceptancePassed {
+				startupMessages = append(startupMessages, "Selected-text saving is unavailable until Windows native acceptance is complete.")
+			}
 			startupMessages = append(startupMessages, startupStateMessage(startupState, startupStateErr))
 			activeShortcuts, shortcutStatuses := registerConfiguredShortcuts(hotkeys, initialConfig)
 			startupMessages = append(startupMessages, shortcutStatuses...)
@@ -106,7 +106,11 @@ func runOwned() error {
 				return coordinatorErr
 			}
 
+			var buildRoot func() ui.RootView
 			return ui.Run("com.pasteslot.app", func(app ui.App) ui.RootView {
+				if buildRoot != nil {
+					return buildRoot()
+				}
 				lastAction := ui.MakeState("Choose a mode to open the shared slot list.")
 				settingsVisible := ui.MakeState(false)
 				startupTogglePending := ui.MakeState(false)
@@ -115,11 +119,63 @@ func runOwned() error {
 				overwriteVisible := ui.MakeState(false)
 				workflowRevision := ui.MakeState(uint64(0))
 				settingsCheckGeneration := uint64(0)
+				var settingsSession *pasteui.SettingsSession
 				var pasteTarget contract.TargetToken
 				var saveTarget contract.TargetToken
+				var cancelPicker func()
+				lostPickerFocus := false
 				saveClipboardMayHaveChanged := false
 				popupMode := appcore.ModePaste
-				refreshWorkflow := func() { workflowRevision.Update(func(value uint64) uint64 { return value + 1 }) }
+				focusPicker := func() {
+					if window := app.FindWindow(pickerWindowID); window != nil && window.FocusedWidget() == nil {
+						if widget := app.FindWidget(pickerWindowID, "picker-focus"); widget != nil {
+							window.SetFocusedWidget(widget)
+						}
+					}
+				}
+				refreshWorkflow := func() {
+					workflowRevision.Update(func(value uint64) uint64 { return value + 1 })
+					app.Post(func() { app.Post(focusPicker) })
+				}
+				hidePicker := func() {
+					if window := app.FindWindow(pickerWindowID); window != nil {
+						window.RequestState(gui.WindowStateHidden)
+					}
+					app.RequestUpdate()
+				}
+				showPicker := func(onFailure func()) {
+					if window := app.FindWindow(mainWindowID); window != nil {
+						window.RequestState(gui.WindowStateHidden)
+					}
+					app.RequestUpdate()
+					app.Post(func() {
+						// GOUI may defer a requested rebuild until the current callback ends.
+						app.Post(func() {
+							if !popupVisible.Peek() && !clipboardConsentVisible.Peek() && !overwriteVisible.Peek() {
+								return
+							}
+							window := app.FindWindow(pickerWindowID)
+							if window == nil || window.Show() != nil {
+								onFailure()
+							} else {
+								focusPicker()
+								window.ConnectFocus(func(focused bool) {
+									if focused {
+										return
+									}
+									app.Post(func() {
+										if current := app.FindWindow(pickerWindowID); current == window && !current.Focused() && cancelPicker != nil &&
+											(popupVisible.Peek() || clipboardConsentVisible.Peek() || overwriteVisible.Peek()) {
+											lostPickerFocus = true
+											cancelPicker()
+											lostPickerFocus = false
+										}
+									})
+								})
+							}
+						})
+					})
+				}
 				var settingsView ui.View = ui.Label("Open Settings to edit slots and shortcuts.")
 				setSettingsView := func(view ui.View) {
 					settingsView = view
@@ -162,6 +218,7 @@ func runOwned() error {
 								lastAction.Set("Settings opened.")
 								return
 							}
+							settingsSession = session
 							var fields *pasteui.SettingsFields
 							if observeErr != nil {
 								fields = pasteui.NewSettingsFieldsWithStartupUnavailable(cfg, startupStateReadFailureMessage())
@@ -171,6 +228,7 @@ func runOwned() error {
 							view, settingsErr := pasteui.SettingsAsync(session, fields, func() {
 								settingsCheckGeneration++
 								settingsVisible.Set(false)
+								settingsSession = nil
 							}, func(candidate config.Config, complete func(bool, string)) {
 								startupChanged := fields.StartupChanged
 								runAsyncWithUI(app.Post,
@@ -198,6 +256,9 @@ func runOwned() error {
 											}
 										}
 										complete(err == nil, message)
+										if err == nil {
+											app.RequestUpdate()
+										}
 										lastAction.Set(message)
 										refreshWorkflow()
 									},
@@ -224,15 +285,14 @@ func runOwned() error {
 					popupMode = appcore.ModePaste
 					settingsVisible.Set(false)
 					popupVisible.Set(true)
-					if window := app.FindWindow(mainWindowID); window != nil {
-						if err := window.Show(); err != nil {
-							_ = coordinator.Dispatch(appcore.Cancel{})
-							pasteTarget = ""
-							popupVisible.Set(false)
-							lastAction.Set("Paste popup could not be shown.")
-							return
-						}
-					}
+					showPicker(func() {
+						_ = coordinator.Dispatch(appcore.Cancel{})
+						pasteTarget = ""
+						popupVisible.Set(false)
+						lastAction.Set("Paste popup could not be shown.")
+						hidePicker()
+						showMainWindow()
+					})
 					lastAction.Set("Choose a configured slot to paste.")
 				}
 				cancelPaste := func() {
@@ -243,8 +303,9 @@ func runOwned() error {
 					pasteTarget = ""
 					popupVisible.Set(false)
 					lastAction.Set("Paste canceled; the target and clipboard were not changed.")
-					if window := app.FindWindow(mainWindowID); window != nil {
-						window.RequestState(gui.WindowStateHidden)
+					hidePicker()
+					if lostPickerFocus {
+						return
 					}
 					runAsyncWithUI(app.Post,
 						func() (struct{}, error) { return struct{}{}, hotkeys.Restore(context.Background(), target) },
@@ -266,9 +327,7 @@ func runOwned() error {
 					popupVisible.Set(false)
 					name := slotName(coordinator.State().Config, effect.SlotID)
 					lastAction.Set("Pasting the " + name + ".")
-					if window := app.FindWindow(mainWindowID); window != nil {
-						window.RequestState(gui.WindowStateHidden)
-					}
+					hidePicker()
 					runAsyncWithUI(app.Post,
 						func() (contract.PasteResult, error) {
 							return hotkeys.PasteText(context.Background(), target, effect.Text)
@@ -330,11 +389,9 @@ func runOwned() error {
 						message += " The clipboard was not restored and may have changed."
 					}
 					lastAction.Set(message)
-					if window := app.FindWindow(mainWindowID); window != nil {
-						window.RequestState(gui.WindowStateHidden)
-					}
+					hidePicker()
 					refreshWorkflow()
-					if target != "" {
+					if target != "" && !lostPickerFocus {
 						runAsyncWithUI(app.Post,
 							func() (struct{}, error) { return struct{}{}, hotkeys.Restore(context.Background(), target) },
 							func(_ struct{}, err error) {
@@ -347,6 +404,13 @@ func runOwned() error {
 								}
 							},
 						)
+					}
+				}
+				cancelPicker = func() {
+					if popupMode == appcore.ModeSave {
+						cancelSave()
+					} else {
+						cancelPaste()
 					}
 				}
 				startSaveCapture = func(effect appcore.Effect, restoreTarget bool) {
@@ -369,15 +433,15 @@ func runOwned() error {
 								}
 								popupVisible.Set(false)
 								clipboardConsentVisible.Set(true)
-								window := app.FindWindow(mainWindowID)
-								if window == nil || window.Show() != nil {
+								showPicker(func() {
 									_ = cancelSaveWorkflow(coordinator)
 									saveTarget = ""
 									clipboardConsentVisible.Set(false)
 									lastAction.Set("Clipboard preservation needs your confirmation, but the prompt could not be shown. No copy was requested.")
+									hidePicker()
 									refreshWorkflow()
-									return
-								}
+									showMainWindow()
+								})
 								lastAction.Set("Clipboard formats cannot be safely restored. Continue once to allow clipboard replacement, or cancel.")
 								refreshWorkflow()
 								return
@@ -423,8 +487,7 @@ func runOwned() error {
 							} else {
 								lastAction.Set("Fresh selected text captured; clipboard was not restored. Choose a slot to save it.")
 							}
-							window := app.FindWindow(mainWindowID)
-							if window == nil || window.Show() != nil {
+							showPicker(func() {
 								_ = cancelSaveWorkflow(coordinator)
 								popupVisible.Set(false)
 								saveTarget = ""
@@ -449,9 +512,10 @@ func runOwned() error {
 										},
 									)
 								}
+								hidePicker()
 								refreshWorkflow()
-								return
-							}
+								showMainWindow()
+							})
 							refreshWorkflow()
 						},
 					)
@@ -480,9 +544,7 @@ func runOwned() error {
 					popupVisible.Set(false)
 					clipboardConsentVisible.Set(false)
 					overwriteVisible.Set(false)
-					if window := app.FindWindow(mainWindowID); window != nil {
-						window.RequestState(gui.WindowStateHidden)
-					}
+					hidePicker()
 					refreshWorkflow()
 					runAsyncWithUI(app.Post,
 						func() (saveWorkflowOutcome, error) {
@@ -520,9 +582,7 @@ func runOwned() error {
 						return
 					}
 					clipboardConsentVisible.Set(false)
-					if window := app.FindWindow(mainWindowID); window != nil {
-						window.RequestState(gui.WindowStateHidden)
-					}
+					hidePicker()
 					lastAction.Set("Retrying selected-text capture with one-time clipboard replacement consent.")
 					refreshWorkflow()
 					startSaveCapture(*transition.Effect, true)
@@ -639,46 +699,74 @@ func runOwned() error {
 					})
 				})
 
-				return ui.Window(mainWindowID).
-					Title("PasteSlot").
-					Size(640, 760).
-					Content(ui.Build(func() ui.View {
-						_ = workflowRevision.Get()
-						if clipboardConsentVisible.Get() {
-							return pasteui.ClipboardReplacementConsent(continueSaveCapture, cancelSave)
+				mainContent := ui.Build(func() ui.View {
+					_ = workflowRevision.Get()
+					if settingsVisible.Get() {
+						return settingsView
+					}
+					return pasteui.StatusView(coordinator.State().Config, lastAction.Get(), showSettings)
+				})
+				pickerContent := ui.Build(func() ui.View {
+					_ = workflowRevision.Get()
+					if clipboardConsentVisible.Get() {
+						return pasteui.ClipboardReplacementConsent(continueSaveCapture, cancelSave)
+					}
+					if overwriteVisible.Get() {
+						state := coordinator.State()
+						return pasteui.OverwriteConfirmation(slotName(state.Config, state.SelectedSlotID), confirmOverwrite, declineOverwrite, cancelSave)
+					}
+					if popupVisible.Get() {
+						selectSlot := selectPasteSlot
+						cancel := cancelPaste
+						if popupMode == appcore.ModeSave {
+							selectSlot = selectSaveSlot
+							cancel = cancelSave
 						}
-						if overwriteVisible.Get() {
-							state := coordinator.State()
-							return pasteui.OverwriteConfirmation(slotName(state.Config, state.SelectedSlotID), confirmOverwrite, declineOverwrite, cancelSave)
+						state := coordinator.State()
+						popup, popupErr := pasteui.PopupWithCapture(popupMode, state.Config.Slots, state.CapturedText, selectSlot, cancel)
+						if popupErr != nil {
+							return ui.Label("Paste popup could not be created.")
 						}
-						if popupVisible.Get() {
-							selectSlot := selectPasteSlot
-							cancel := cancelPaste
-							if popupMode == appcore.ModeSave {
-								selectSlot = selectSaveSlot
-								cancel = cancelSave
+						return popup
+					}
+					return ui.Label("No active slot selection.")
+				})
+				buildRoot = func() ui.RootView {
+					preference := coordinator.State().Config.Settings.Theme
+					theme := pasteui.EffectiveTheme(preference, app.Settings().ColorScheme())
+					mainWindow := ui.Window(mainWindowID).Title("PasteSlot").Size(720, 620).MinSize(580, 440).
+						OnCloseRequest(func(allow *bool) {
+							*allow = false
+							if settingsSession != nil && settingsSession.Saving() {
+								lastAction.Set("Settings are still being applied. Wait for the result before closing.")
+								return
 							}
-							popup, popupErr := pasteui.Popup(popupMode, coordinator.State().Config.Slots, selectSlot, cancel)
-							if popupErr != nil {
-								return ui.Label("Paste popup could not be created.")
+							if settingsVisible.Get() {
+								settingsCheckGeneration++
+								settingsVisible.Set(false)
+								settingsSession = nil
+								refreshWorkflow()
 							}
-							return popup
-						}
-						rows := []ui.View{
-							ui.Label("PasteSlot"),
-							ui.Label("Global shortcuts are stored in the local configuration and edited in Settings."),
-							ui.HBox(
-								ui.Button("Settings").OnClick(showSettings),
-							).Spacing(12),
-							ui.Label("").BindText(&lastAction),
-						}
-						if settingsVisible.Get() {
-							rows = append(rows, settingsView)
-						} else {
-							rows = append(rows, ui.Label("Use the configured paste shortcut or the tray menu to choose a slot."))
-						}
-						return ui.VBox(rows...).Padding(20).Spacing(16)
-					}))
+							if window := app.FindWindow(mainWindowID); window != nil {
+								window.RequestState(gui.WindowStateHidden)
+							}
+						}).Content(mainContent)
+					windows := []ui.WindowView{mainWindow}
+					if popupVisible.Peek() || clipboardConsentVisible.Peek() || overwriteVisible.Peek() {
+						picker := ui.Window(pickerWindowID).Title("PasteSlot").Size(600, 620).Center(true).NoKeepRunning(true).
+							OnCloseRequest(func(allow *bool) {
+								*allow = false
+								if popupMode == appcore.ModeSave {
+									cancelSave()
+								} else {
+									cancelPaste()
+								}
+							}).Content(pickerContent)
+						windows = append(windows, picker)
+					}
+					return ui.Root().StyleSheet(pasteui.StyleSheet(theme)).Windows(windows...)
+				}
+				return buildRoot()
 			})
 		},
 	)

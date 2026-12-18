@@ -2,6 +2,8 @@
 package ui
 
 import (
+	"github.com/golang-gui/goui/gui"
+	"github.com/golang-gui/goui/layout"
 	"github.com/golang-gui/goui/ui"
 )
 
@@ -9,13 +11,13 @@ import (
 // cannot preserve the current clipboard. Escape follows the cancel path.
 func ClipboardReplacementConsent(onContinue, onCancel func()) ui.View {
 	return ui.VBox(
-		ui.Label("PasteSlot cannot safely restore the current clipboard formats."),
-		ui.Label("Continue once to copy the selected text. The clipboard may change."),
+		secondary("PasteSlot"), heading("Clipboard permission"),
+		panel(secondary("PasteSlot cannot safely restore the current clipboard formats."),
+			ui.Label("Continue once to copy the selected text. The clipboard may change.").WrapMode(gui.WrapWordChar)),
 		ui.HBox(
-			ui.Button("Continue once").OnClick(onContinue),
-			ui.Button("Cancel").OnClick(onCancel),
-		).Spacing(12),
-	).Spacing(12).Padding(16).Focusable(true).
+			action("Cancel", false, onCancel), action("Continue once", true, onContinue),
+		).Spacing(8).MainAlign(layout.MainEnd),
+	).ID("picker-focus").Spacing(12).Padding(20).CrossAlign(layout.CrossStretch).Focusable(true).
 		Shortcuts(ui.Shortcut(ui.KeyEscape).OnActivate(cancelHandler(onCancel)))
 }
 
@@ -23,11 +25,11 @@ func ClipboardReplacementConsent(onContinue, onCancel func()) ui.View {
 // to slot selection; Escape cancels the whole save workflow.
 func OverwriteConfirmation(slotName string, onConfirm, onDecline, onCancel func()) ui.View {
 	return ui.VBox(
-		ui.Label("Replace the saved text in "+slotName+"?"),
+		secondary("PasteSlot"), heading("Replace slot?"),
+		panel(ui.Label("Replace the saved text in "+slotName+"?").WrapMode(gui.WrapWordChar), secondary("The current saved text will be overwritten.")),
 		ui.HBox(
-			ui.Button("Replace").OnClick(onConfirm),
-			ui.Button("Keep current slot").OnClick(onDecline),
-		).Spacing(12),
-	).Spacing(12).Padding(16).Focusable(true).
+			action("Keep current slot", false, onDecline), action("Replace", true, onConfirm),
+		).Spacing(8).MainAlign(layout.MainEnd),
+	).ID("picker-focus").Spacing(12).Padding(20).CrossAlign(layout.CrossStretch).Focusable(true).
 		Shortcuts(ui.Shortcut(ui.KeyEscape).OnActivate(cancelHandler(onCancel)))
 }

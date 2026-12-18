@@ -58,7 +58,7 @@ Avoid package splitting beyond useful ownership boundaries. Keep OS build constr
 
 `internal/config` defines the platform-independent version 1 JSON contract. Its `Config` contains `Version`, `Slots`, `Shortcuts`, and `Settings`. A `Slot` stores stable `ID`, editable `Name`, plain-text `Text`, and `QuickKey`. `Shortcuts` groups paste/save `Shortcut` values, each with portable modifier names and a symbolic key name; persisted values do not contain OS virtual-key codes. `Settings` stores overwrite confirmation, theme (`system`, `light`, or `dark`), and start-on-login preference. The JSON field names and a representative fragment are specified in `docs/SPEC.md`.
 
-`config.Defaults()` returns schema version 1 with ten empty slots named `Slot 1` through `Slot 10`, IDs `slot-1` through `slot-10`, and quick keys `1` through `9`, then `0`. The default global shortcuts are Ctrl+Shift+V and Ctrl+Shift+C. Preferences default to overwrite confirmation enabled, system theme, and start on login disabled. These are data defaults only; they do not establish that a platform supports applying a preference.
+`config.Defaults()` returns schema version 1 with ten empty slots named `Slot 1` through `Slot 10`, IDs `slot-1` through `slot-10`, and quick keys `1` through `9`, then `0`. The default global shortcuts are Ctrl+Shift+V and Ctrl+Shift+C. Preferences default to overwrite confirmation enabled, dark theme, and start on login disabled. Existing configuration values are preserved.
 
 This package currently supplies the model and defaults. Config path resolution, parsing, validation, migration, recovery, and persistence are separate Phase 1 tasks; do not infer that those behaviors exist from the model types.
 
@@ -122,9 +122,10 @@ The Windows adapter checks every format in the prior clipboard before offering p
 ## 9. UI composition
 
 - One popup view receives a mode (`Paste` or `Save`), slots, selected index, and callbacks.
-- Mode changes title, explanatory text, and selection action only; layout and keyboard behavior remain shared.
+- Mode changes the title, explanatory text and selection action. Save mode also displays a bounded preview of the transient verified capture. Layout and keyboard behavior remain shared.
 - Settings view edits slots, shortcuts, overwrite preference, and supported startup preference.
 - The slot editor and save picker share an informational plain-text privacy notice. It does not inspect or restrict slot content.
+- `internal/ui` supplies shared GOUI style sheets and presentation components. The Windows runner owns a separate, centered picker window during an active workflow. Window operations and focus changes run on the UI thread. Theme changes follow successful settings persistence; system mode resolves against GOUI system settings on rebuild.
 - UI must use GOUI's documented declarative `ui` or widget APIs from the pinned version. Confirm popup/window lifecycle, focus control, key dispatch, and interaction with native adapter events in POC.
 - Do not assume GOUI's ordinary window positioning or transparency APIs can create an always-on-top global popup with correct focus behavior until tested.
 

@@ -4,7 +4,7 @@ PasteSlot stores reusable text in local slots. The current Windows build provide
 
 ## Use slots
 
-Open **Settings** from the tray, enter a name, text and quick key for each slot, and select **Save settings**. Text can contain multiple lines and Unicode. To paste, focus the destination, press **Ctrl+Shift+V**, and choose a nonempty slot by clicking it, pressing its quick key, or using the arrow keys and Enter. Escape cancels. The initial quick keys are 1 through 9 and 0 for slots 1 through 10.
+Open **Settings** from the tray. Select a slot under **Slots** to edit its name, text and quick key. Use **Shortcuts** and **Preferences** for the other controls, then select **Save settings**. Edits remain available while switching sections. Text can contain multiple lines and Unicode. To paste, focus the destination, press **Ctrl+Shift+V**, and choose a nonempty slot by clicking it, pressing its quick key, or using the arrow keys and Enter. Escape cancels. The initial quick keys are 1 through 9 and 0 for slots 1 through 10.
 
 The configured save shortcut defaults to **Ctrl+Shift+C**. Selected-text capture is disabled in the normal build pending native acceptance. To save text today, copy it in the source application, open Settings, paste it into a slot’s Text field, and select **Save settings**. The `pasteslot_save_acceptance` build tag is for native testing only.
 
@@ -35,7 +35,7 @@ The complete version 1 defaults are shown below. Keep all fields and use valid J
   },
   "settings": {
     "confirm_overwrite": true,
-    "theme": "system",
+    "theme": "dark",
     "start_on_login": false
   }
 }
@@ -43,13 +43,13 @@ The complete version 1 defaults are shown below. Keep all fields and use valid J
 
 - `version` must be `1`. `slots` must contain at least one slot. Give each slot a unique, nonempty `id` and a nonempty `name`. Keep IDs stable when renaming or reordering. `text` may be empty. Each `quick_key` is one ASCII letter or digit, unique without regard to letter case.
 - Each shortcut has one or more `modifiers` in the order `ctrl`, `alt`, `shift`, `meta`, without repeats, and one symbolic `key`. Paste and save chords must differ. Windows accepts letters, digits, F1–F24 except F12, and names such as `Space`, `Tab`, `Enter`, `Escape`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, `Up`, `Down`, `Left`, and `Right`. Windows may reject a chord already reserved by another application. Choose another in Settings if registration fails.
-- `confirm_overwrite` controls confirmation when replacing a populated slot through selected-text saving. `theme` accepts `system`, `light`, or `dark`. The current UI has no theme control and does not apply this preference. `start_on_login` is a preference; the Windows registration determines the displayed startup state.
+- `confirm_overwrite` controls confirmation when replacing a populated slot through selected-text saving. Choose Dark, Light or System in Preferences. New installations default to Dark. System follows the operating system appearance. The theme changes after a successful settings save. `start_on_login` is a preference; the Windows registration determines the displayed startup state.
 
 The loader rejects malformed JSON, missing or unknown fields, duplicate fields, unsupported versions, duplicate IDs or quick keys, and conflicting shortcuts. If loading fails, PasteSlot keeps the invalid file for recovery and uses defaults for that session. Settings writes are disabled until you repair the file and restart. With the app closed, restore your backup or fix the reported problem, then restart. Keep a backup before deleting an invalid file to start fresh.
 
 ## Privacy, permissions and limitations
 
-The JSON contains **plain text and is not encrypted**. Anyone with access to the file or its backups can read the slots. PasteSlot requests restrictive directory permissions where supported. Windows access is governed by filesystem permissions and inherited access controls. Settings and Start on Login use the current user's profile and registry access. Protect your user profile and backups, and avoid storing secrets in slots. The warning in the slot editor and save picker advises against storing passwords, API keys, tokens, or other confidential information. It does not scan or block text.
+The JSON contains **plain text and is not encrypted**. Anyone with access to the file or its backups can read the slots. The warning in the slot editor and save picker advises against storing passwords, API keys, tokens, or other confidential information. It does not scan or block text. PasteSlot requests restrictive directory permissions where supported. Windows access is governed by filesystem permissions and inherited access controls. Settings and Start on Login use the current user's profile and registry access. Protect your user profile and backups.
 
 PasteSlot does not collect clipboard history, poll the clipboard, use an account or backend, send telemetry, or make network requests. It does not log slot or clipboard text. Clipboard preservation is best effort. Windows can preserve an empty clipboard or Unicode-text-only data when ownership and sequence checks succeed. Other formats or changes by another application can prevent restoration. Paste may fail or be ambiguous, especially with elevated applications or targets that handle input differently. Check the destination and clipboard before retrying.
 
