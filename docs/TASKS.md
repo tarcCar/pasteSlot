@@ -192,6 +192,11 @@ Tasks are ordered by dependency. Each implementation task should include focused
 
 - [ ] 6.5 Only declare Wayland support for tested combinations with documented capability limits.
 
+## Slot privacy warning
+
+- [x] Show the unencrypted plain-text warning in the slot editor and save picker without blocking input.
+- [ ] Verify warning readability on Windows in light and dark themes at 100%, 150% and 200% display scaling.
+
 ## Definition of done
 
 - Relevant tests pass and behavior has been exercised on the target OS.

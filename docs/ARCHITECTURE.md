@@ -124,6 +124,7 @@ The Windows adapter checks every format in the prior clipboard before offering p
 - One popup view receives a mode (`Paste` or `Save`), slots, selected index, and callbacks.
 - Mode changes title, explanatory text, and selection action only; layout and keyboard behavior remain shared.
 - Settings view edits slots, shortcuts, overwrite preference, and supported startup preference.
+- The slot editor and save picker share an informational plain-text privacy notice. It does not inspect or restrict slot content.
 - UI must use GOUI's documented declarative `ui` or widget APIs from the pinned version. Confirm popup/window lifecycle, focus control, key dispatch, and interaction with native adapter events in POC.
 - Do not assume GOUI's ordinary window positioning or transparency APIs can create an always-on-top global popup with correct focus behavior until tested.
 

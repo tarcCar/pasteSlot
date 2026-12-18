@@ -35,6 +35,9 @@ func Popup(mode app.Mode, slots []config.Slot, onSelect func(slotID string), onC
 		if mode == app.ModePaste && hasEmptySlots(copySlots) {
 			rows = append(rows, ui.Label(emptyPasteMessage))
 		}
+		if mode == app.ModeSave {
+			rows = append(rows, privacyNotice())
+		}
 		for i, slot := range copySlots {
 			label := slotLabel(slot)
 			if i == activeIndex {

@@ -49,7 +49,7 @@ The loader rejects malformed JSON, missing or unknown fields, duplicate fields, 
 
 ## Privacy, permissions and limitations
 
-The JSON contains **plain text and is not encrypted**. Anyone with access to the file or its backups can read the slots. PasteSlot requests restrictive directory permissions where supported. Windows access is governed by filesystem permissions and inherited access controls. Settings and Start on Login use the current user's profile and registry access. Protect your user profile and backups, and avoid storing secrets in slots.
+The JSON contains **plain text and is not encrypted**. Anyone with access to the file or its backups can read the slots. PasteSlot requests restrictive directory permissions where supported. Windows access is governed by filesystem permissions and inherited access controls. Settings and Start on Login use the current user's profile and registry access. Protect your user profile and backups, and avoid storing secrets in slots. The warning in the slot editor and save picker advises against storing passwords, API keys, tokens, or other confidential information. It does not scan or block text.
 
 PasteSlot does not collect clipboard history, poll the clipboard, use an account or backend, send telemetry, or make network requests. It does not log slot or clipboard text. Clipboard preservation is best effort. Windows can preserve an empty clipboard or Unicode-text-only data when ownership and sequence checks succeed. Other formats or changes by another application can prevent restoration. Paste may fail or be ambiguous, especially with elevated applications or targets that handle input differently. Check the destination and clipboard before retrying.
 

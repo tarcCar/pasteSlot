@@ -98,6 +98,7 @@ The following abbreviated JSON shows the version 1 field names and the first def
 - No automatic clipboard history, network requests, telemetry, or background collection.
 - Store only slot data and preferences in the app config. Do not log slot text or clipboard contents.
 - Make clear that slots are plain text in a local JSON file and are not encrypted in the MVP.
+- Show an informational warning above the Settings slot editor and in the save-mode popup advising against storing passwords, API keys, tokens, or confidential information. Do not inspect or block slot contents.
 
 ## 5. Non-functional requirements
 

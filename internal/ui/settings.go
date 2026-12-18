@@ -266,7 +266,7 @@ func settingsView(session *SettingsSession, fields *SettingsFields, onCancel fun
 		return nil, errors.New("ui: settings fields do not match the configuration")
 	}
 	return ui.Build(func() ui.View {
-		rows := []ui.View{ui.Label("Settings"), ui.Label("Slots")}
+		rows := []ui.View{ui.Label("Settings"), ui.Label("Slots"), privacyNotice()}
 		for i := range fields.Slots {
 			slot := &fields.Slots[i]
 			rows = append(rows,
