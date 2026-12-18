@@ -25,11 +25,20 @@ func Popup(mode app.Mode, slots []config.Slot, onSelect func(slotID string), onC
 
 // PopupWithCapture displays a bounded preview of an explicitly verified capture in save mode.
 func PopupWithCapture(mode app.Mode, slots []config.Slot, captured string, onSelect func(slotID string), onCancel ...func()) (ui.View, error) {
+	return popupWithSelection(mode, slots, captured, onSelect, firstCallback(onCancel), nil, nil)
+}
+
+// PopupWithDeferredSelection lets a caller commit keyboard selections after
+// key release. Mouse selection still commits from the row's click handler.
+func PopupWithDeferredSelection(slots []config.Slot, onSelect func(string), onCancel func(), arm func(ui.Key, string), clearArm func()) (ui.View, error) {
+	return popupWithSelection(app.ModePaste, slots, "", onSelect, onCancel, arm, clearArm)
+}
+
+func popupWithSelection(mode app.Mode, slots []config.Slot, captured string, onSelect func(string), cancel func(), arm func(ui.Key, string), clearArm func()) (ui.View, error) {
 	title, instruction, err := popupCopy(mode)
 	if err != nil {
 		return nil, err
 	}
-	cancel := firstCallback(onCancel)
 	copySlots := append([]config.Slot(nil), slots...)
 	active := ui.MakeState(initialSelection(len(copySlots)))
 
@@ -69,17 +78,34 @@ func PopupWithCapture(mode app.Mode, slots []config.Slot, captured string, onSel
 			rows = append(rows, button)
 		}
 
+		move := func(delta int) {
+			if clearArm != nil {
+				clearArm()
+			}
+			active.Update(func(i int) int { return moveSelection(i, delta, len(copySlots)) })
+		}
+		keySelect := func(key ui.Key, index int) {
+			if clearArm != nil {
+				clearArm()
+			}
+			selectIndex(index, copySlots, mode, func(slotID string) {
+				if arm != nil {
+					arm(key, slotID)
+				} else if onSelect != nil {
+					onSelect(slotID)
+				}
+			})
+		}
 		bindings := make([]*ui.ShortcutView, 0, len(copySlots)+4)
 		bindings = append(bindings,
-			ui.Shortcut(ui.KeyArrowUp).OnActivate(func() { active.Update(func(i int) int { return moveSelection(i, -1, len(copySlots)) }) }),
-			ui.Shortcut(ui.KeyArrowDown).OnActivate(func() { active.Update(func(i int) int { return moveSelection(i, 1, len(copySlots)) }) }),
-			ui.Shortcut(ui.KeyEnter).OnActivate(func() { selectIndex(active.Peek(), copySlots, mode, onSelect) }),
+			ui.Shortcut(ui.KeyArrowUp).OnActivate(func() { move(-1) }),
+			ui.Shortcut(ui.KeyArrowDown).OnActivate(func() { move(1) }),
+			ui.Shortcut(ui.KeyEnter).OnActivate(func() { keySelect(ui.KeyEnter, active.Peek()) }),
 			ui.Shortcut(ui.KeyEscape).OnActivate(cancelHandler(cancel)),
 		)
 		for _, quickKey := range quickKeyBindings(copySlots) {
-			index := quickKey.index
 			bindings = append(bindings, ui.Shortcut(quickKey.key).OnActivate(func() {
-				selectIndex(index, copySlots, mode, onSelect)
+				keySelect(quickKey.key, quickKey.index)
 			}))
 		}
 		header := ui.HBox(heading(title), badge("Esc")).Spacing(12).MainAlign(layout.MainSpaceBetween)

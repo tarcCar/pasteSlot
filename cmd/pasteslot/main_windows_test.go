@@ -557,28 +557,32 @@ func TestShowBuildInfoRejectsMissingDisplay(t *testing.T) {
 	}
 }
 
-func TestConfiguredSlotNameAndPasteOutcomeStayContentSafe(t *testing.T) {
+func TestConfiguredSlotNameFallsBackForUnknownSlot(t *testing.T) {
 	cfg := config.Defaults()
-	cfg.Slots[3].Name, cfg.Slots[3].Text = "Work", "private multiline\ntext"
+	cfg.Slots[3].Name = "Work"
 	if got := slotName(cfg, "slot-4"); got != "Work" {
 		t.Fatalf("slotName = %q, want configured name", got)
 	}
 	if got := slotName(cfg, "missing"); got != "selected slot" {
 		t.Fatalf("missing slotName = %q", got)
 	}
+}
+
+func TestWindowsPasteOutcomeReportsSubmissionAndFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		result contract.PasteResult
 		err    error
 		want   string
 	}{
-		{"restored", contract.PasteResult{TextDelivered: true, ClipboardRestored: true}, nil, "Pasted the Work; previous clipboard contents were restored."},
-		{"restore unavailable", contract.PasteResult{TextDelivered: true}, errors.New("restore failed"), "Text was pasted, but clipboard contents changed or could not be restored."},
-		{"ambiguous", contract.PasteResult{TextDeliveryAmbiguous: true}, errors.New("partial input"), "Paste may have occurred after partial input. Check the target and clipboard before retrying."},
-		{"failed", contract.PasteResult{}, errors.New("input failed"), "Paste failed before text delivery."},
+		{name: "typing", result: contract.PasteResult{InputSubmitted: true, ClipboardUntouched: true}, want: "Windows queued the slot text. The clipboard was untouched."},
+		{name: "clipboard", result: contract.PasteResult{InputSubmitted: true, ClipboardRestored: true}, want: "Windows queued the paste shortcut and restored the clipboard."},
+		{name: "unknown", err: errors.New("private clipboard text"), want: "Paste stopped before sending input. Try again."},
+		{name: "modifiers", result: contract.PasteResult{ClipboardUntouched: true}, err: &contract.Failure{Stage: contract.FailureStagePasteModifiers, Kind: contract.FailureFailed}, want: "Release Ctrl, Shift, Alt and Windows keys, then try again."},
+		{name: "clipboard unsupported", err: &contract.Failure{Stage: contract.FailureStageClipboardSnapshot, Kind: contract.FailureClipboardNotPreservable}, want: "Paste stopped to preserve your clipboard. Copy plain text and try again."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := pasteCompletionMessage("Work", tc.result, tc.err); got != tc.want {
+			if got := pasteCompletionMessage(tc.result, tc.err); got != tc.want {
 				t.Fatalf("message = %q, want %q", got, tc.want)
 			}
 		})
@@ -1433,8 +1437,8 @@ func (s *shortcutRegistrations) matches(cfg config.Config) bool {
 
 func TestPasteCompletionMessageWarnsBeforeRetryAfterAmbiguousInput(t *testing.T) {
 	for _, restored := range []bool{true, false} {
-		message := pasteCompletionMessage("Slot 1", contract.PasteResult{TextDeliveryAmbiguous: true, ClipboardRestored: restored}, contract.ErrFailed)
-		if !strings.Contains(message, "may have occurred") || !strings.Contains(message, "Check the target") || !strings.Contains(message, "before retrying") {
+		message := pasteCompletionMessage(contract.PasteResult{TextDeliveryAmbiguous: true, ClipboardRestored: restored}, contract.ErrFailed)
+		if !strings.Contains(message, "sent part of the input") || !strings.Contains(message, "Check the target") || !strings.Contains(message, "before retrying") {
 			t.Errorf("message = %q, want ambiguous delivery and retry guidance", message)
 		}
 		if strings.Contains(message, "Paste failed") || strings.Contains(message, "Pasted the Slot 1") {

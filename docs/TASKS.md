@@ -206,6 +206,50 @@ Automated checks on Windows passed `go test -count=1 ./internal/ui ./internal/ap
 - [x] Show the unencrypted plain-text warning in the slot editor and save picker without blocking input.
 - [ ] Verify warning readability on Windows in light and dark themes at 100%, 150% and 200% display scaling.
 
+## Windows direct typing — 2026-12-18
+
+- [x] Route eligible single-line slots through Unicode keyboard input and
+  check focus and modifier state before sending input. Commit keyboard
+  selections on release and report submission separately from insertion.
+- [x] Replace the clipboard paste snapshot with exact standard-text payload
+  preservation and a post-close sequence check. Keep the native restoration
+  probe separate from the standard test suite.
+- [ ] Complete the remaining native paste checks for successful clipboard
+  restoration, multiline and tabbed text, Windows Terminal, and a physically
+  held picker key.
+
+The normal CGO-disabled build ran on Windows 11 build 26300.9974 with Go
+1.26.5, GlazeWM active, Notepad 11.2609.11.0, Chrome 159.0.8154.108, and
+a temporary config containing synthetic slots. The final build inserted the
+exact URL using Slot 1 in Notepad and by click in Chrome's address bar.
+Chrome stayed on its original page. In Notepad, arrows and Enter inserted
+the expected accented text and emoji. Changing focus to Notepad with the
+Chrome picker open dismissed the picker without typing. The clipboard
+sequence and format count matched before and after the direct-typing run.
+A separate multiline trial with unsupported formats left Notepad unchanged
+and displayed the clipboard-preservation message.
+
+A single batch and a 5 ms character interval both produced incorrect URL
+characters in Notepad. The successful build uses a 35 ms interval only for
+the Notepad window class. Other targets use one batch. The tested binary
+SHA-256 is `20882A23F30C166544E15C5C318398BD012D5FFBA36173B78442948A3E3ED58C`.
+
+Passed on Windows amd64:
+
+- `go test -count=1 ./...`
+- `go test -count=1 -tags=pasteslot_save_acceptance ./...`
+- `go build ./...`
+- `$env:CGO_ENABLED='0'; go build -trimpath -ldflags="-H=windowsgui" -o "$env:TEMP\pasteslot-direct-typing-acceptance-20261218\pasteslot-typing-final.exe" ./cmd/pasteslot`
+- `git diff --check`
+
+The tagged clipboard probe compiled, but Windows denied creation of its
+private window station before any clipboard call. Re-run it in an elevated
+PowerShell process dedicated to the probe:
+
+```powershell
+go test -count=1 -tags=pasteslot_native_clipboard_probe ./internal/platform/windows '-run=^TestIsolatedNativeClipboard$' -v
+```
+
 ## Definition of done
 
 - Relevant tests pass and behavior has been exercised on the target OS.

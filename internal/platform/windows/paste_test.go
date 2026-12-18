@@ -16,8 +16,6 @@ import (
 type fakePasteOps struct {
 	calls          []string
 	target         uintptr
-	previous       string
-	present        bool
 	fail           string
 	clipboardOwned bool
 	delivery       inputDelivery
@@ -37,12 +35,12 @@ func (f *fakePasteOps) snapshotAndWrite(owner uintptr, text string) (clipboardSn
 		return clipboardSnapshot{}, errors.New("unsupported clipboard formats and private payload")
 	}
 	f.clipboardOwned = true
-	return clipboardSnapshot{text: f.previous, present: f.present, sequence: 10}, nil
+	return clipboardSnapshot{sequence: 10}, nil
 }
 
 func (f *fakePasteOps) restore(owner uintptr, snapshot clipboardSnapshot) (bool, error) {
 	f.calls = append(f.calls, "restore")
-	if owner != 99 || snapshot.text != f.previous || snapshot.present != f.present {
+	if owner != 99 || snapshot.sequence != 10 {
 		return false, errors.New("unexpected clipboard restore arguments")
 	}
 	if f.fail == "restore" {
@@ -55,13 +53,46 @@ func (f *fakePasteOps) restore(owner uintptr, snapshot clipboardSnapshot) (bool,
 	return true, nil
 }
 
-func (f *fakePasteOps) focus(target uintptr) error {
+func (f *fakePasteOps) activatePasteTarget(target uintptr) error {
 	f.calls = append(f.calls, "focus")
 	f.target = target
 	if f.fail == "focus" {
 		return errors.New("focus failed")
 	}
 	return nil
+}
+
+func (f *fakePasteOps) clipboardMatches(uintptr, clipboardSnapshot) bool {
+	f.calls = append(f.calls, "verify-clipboard")
+	return f.clipboardOwned && f.fail != "verify-clipboard"
+}
+
+func (f *fakePasteOps) checkPasteInput(uintptr) error {
+	f.calls = append(f.calls, "verify-input")
+	switch f.fail {
+	case "modifiers":
+		return pasteFailure(platform.FailureStagePasteModifiers, platform.FailureFailed)
+	case "foreground":
+		return pasteFailure(platform.FailureStageForegroundCheck, platform.FailureStale)
+	}
+	return nil
+}
+
+func (f *fakePasteOps) sendUnicodeText(ctx context.Context, target uintptr, _ string, targetStillValid func() bool) (inputDelivery, error) {
+	if err := verifyPasteTarget(ctx, targetStillValid); err != nil {
+		return inputNotDelivered, err
+	}
+	if err := f.checkPasteInput(target); err != nil {
+		return inputNotDelivered, err
+	}
+	f.calls = append(f.calls, "type")
+	if f.fail == "send" {
+		return inputNotDelivered, errors.New("input not delivered")
+	}
+	if f.delivery != inputNotDelivered {
+		return f.delivery, nil
+	}
+	return inputSubmitted, nil
 }
 
 func (f *fakePasteOps) sendCtrlV() (inputDelivery, error) {
@@ -72,7 +103,7 @@ func (f *fakePasteOps) sendCtrlV() (inputDelivery, error) {
 	if f.delivery != inputNotDelivered {
 		return f.delivery, nil
 	}
-	return inputDelivered, nil
+	return inputSubmitted, nil
 }
 
 type fakeForegroundOps struct {
@@ -313,16 +344,16 @@ func TestForegroundCancellationAndNativeFailureAreContentFree(t *testing.T) {
 }
 
 func TestPasteWithContextOrdersClipboardFocusInputAndRestore(t *testing.T) {
-	ops := &fakePasteOps{previous: "previous clipboard", present: true}
+	ops := &fakePasteOps{}
 	var waited bool
 	result, err := runPaste(context.Background(), ops, 42, func(context.Context) error { waited = true; return nil })
-	if err != nil || result != (platform.PasteResult{TextDelivered: true, ClipboardRestored: true}) {
+	if err != nil || result != (platform.PasteResult{InputSubmitted: true, ClipboardRestored: true}) {
 		t.Fatalf("paste = %+v, %v", result, err)
 	}
 	if !waited {
 		t.Fatal("target consumption delay was not observed")
 	}
-	want := []string{"owner", "snapshot-write", "focus", "send", "restore", "close-owner"}
+	want := []string{"owner", "snapshot-write", "focus", "verify-clipboard", "verify-input", "send", "restore", "close-owner"}
 	if !reflect.DeepEqual(ops.calls, want) {
 		t.Fatalf("calls = %v, want %v", ops.calls, want)
 	}
@@ -340,10 +371,12 @@ func TestPasteWithContextFailuresRestoreAfterClipboardMutation(t *testing.T) {
 	}{
 		{name: "snapshot failure", fail: "snapshot-write", wantCalls: []string{"owner", "snapshot-write", "close-owner"}},
 		{name: "focus failure", fail: "focus", wantCalls: []string{"owner", "snapshot-write", "focus", "restore", "close-owner"}, wantResult: platform.PasteResult{ClipboardRestored: true}},
-		{name: "input failure", fail: "send", wantCalls: []string{"owner", "snapshot-write", "focus", "send", "restore", "close-owner"}, wantResult: platform.PasteResult{ClipboardRestored: true}},
+		{name: "clipboard replaced", fail: "verify-clipboard", wantCalls: []string{"owner", "snapshot-write", "focus", "verify-clipboard", "close-owner"}},
+		{name: "modifiers held", fail: "modifiers", wantCalls: []string{"owner", "snapshot-write", "focus", "verify-clipboard", "verify-input", "restore", "close-owner"}, wantResult: platform.PasteResult{ClipboardRestored: true}},
+		{name: "input failure", fail: "send", wantCalls: []string{"owner", "snapshot-write", "focus", "verify-clipboard", "verify-input", "send", "restore", "close-owner"}, wantResult: platform.PasteResult{ClipboardRestored: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ops := &fakePasteOps{previous: "private text", present: true, fail: tc.fail}
+			ops := &fakePasteOps{fail: tc.fail}
 			result, err := runPaste(context.Background(), ops, 42, nil)
 			if err == nil || result != tc.wantResult {
 				t.Fatalf("paste = %+v, %v; want result %+v and error", result, err, tc.wantResult)
@@ -359,7 +392,7 @@ func TestPasteWithContextFailuresRestoreAfterClipboardMutation(t *testing.T) {
 }
 
 func TestPasteWithContextRevalidatesTargetBeforeFocusing(t *testing.T) {
-	ops := &fakePasteOps{previous: "previous clipboard", present: true}
+	ops := &fakePasteOps{}
 	result, err := pasteWithContext(context.Background(), ops, 42, "sample text", nil, func() bool { return false })
 	if !errors.Is(err, platform.ErrStale) || result != (platform.PasteResult{ClipboardRestored: true}) {
 		t.Fatalf("paste = %+v, %v; want stale target and restored clipboard", result, err)
@@ -371,12 +404,12 @@ func TestPasteWithContextRevalidatesTargetBeforeFocusing(t *testing.T) {
 }
 
 func TestPasteWithContextReportsLostClipboardOwnershipWithoutOverwriting(t *testing.T) {
-	ops := &fakePasteOps{previous: "private clipboard", present: true}
+	ops := &fakePasteOps{}
 	result, err := runPaste(context.Background(), ops, 42, func(context.Context) error {
 		ops.clipboardOwned = false // Another process changed the clipboard during the wait.
 		return nil
 	})
-	if err == nil || result != (platform.PasteResult{TextDelivered: true}) {
+	if err == nil || result != (platform.PasteResult{InputSubmitted: true}) {
 		t.Fatalf("paste = %+v, %v; want delivered with restoration unavailable", result, err)
 	}
 	if ops.clipboardOwned {
@@ -388,9 +421,9 @@ func TestPasteWithContextReportsLostClipboardOwnershipWithoutOverwriting(t *test
 }
 
 func TestPasteWithContextReportsRestoreFailureAfterDelivery(t *testing.T) {
-	ops := &fakePasteOps{previous: "private clipboard", present: true, fail: "restore"}
+	ops := &fakePasteOps{fail: "restore"}
 	result, err := runPaste(context.Background(), ops, 42, nil)
-	if err == nil || result != (platform.PasteResult{TextDelivered: true}) {
+	if err == nil || result != (platform.PasteResult{InputSubmitted: true}) {
 		t.Fatalf("paste = %+v, %v; want delivered with restore failure", result, err)
 	}
 	if strings.Contains(err.Error(), "private clipboard") || strings.Contains(err.Error(), "sample text") {
@@ -399,12 +432,12 @@ func TestPasteWithContextReportsRestoreFailureAfterDelivery(t *testing.T) {
 }
 
 func TestPasteWithContextReportsAmbiguousInputDelivery(t *testing.T) {
-	ops := &fakePasteOps{previous: "previous clipboard", present: true, delivery: inputDeliveryAmbiguous}
+	ops := &fakePasteOps{delivery: inputDeliveryAmbiguous}
 	result, err := runPaste(context.Background(), ops, 42, nil)
 	if err == nil || result != (platform.PasteResult{TextDeliveryAmbiguous: true, ClipboardRestored: true}) {
 		t.Fatalf("paste = %+v, %v; want ambiguous delivery with restored clipboard", result, err)
 	}
-	want := []string{"owner", "snapshot-write", "focus", "send", "restore", "close-owner"}
+	want := []string{"owner", "snapshot-write", "focus", "verify-clipboard", "verify-input", "send", "restore", "close-owner"}
 	if !reflect.DeepEqual(ops.calls, want) {
 		t.Fatalf("calls = %v, want %v", ops.calls, want)
 	}
@@ -442,7 +475,7 @@ func TestSendCtrlVReportsPartialPrefixesAndReleasesPressedKeys(t *testing.T) {
 		{inserted: 1, wantDelivery: inputNotDelivered, wantRelease: []keyboardInput{{VirtualKey: virtualKeyCtrl, Flags: keyUp}}},
 		{inserted: 2, wantDelivery: inputDeliveryAmbiguous, wantRelease: []keyboardInput{{VirtualKey: virtualKeyV, Flags: keyUp}, {VirtualKey: virtualKeyCtrl, Flags: keyUp}}},
 		{inserted: 3, wantDelivery: inputDeliveryAmbiguous, wantRelease: []keyboardInput{{VirtualKey: virtualKeyCtrl, Flags: keyUp}}},
-		{inserted: 4, wantDelivery: inputDelivered},
+		{inserted: 4, wantDelivery: inputSubmitted},
 	}
 	for _, tc := range tests {
 		t.Run(string(rune('0'+tc.inserted)), func(t *testing.T) {
@@ -491,15 +524,15 @@ func btoi(value bool) int {
 func TestPasteWithContextCancellationDuringWaitRestoresAfterDelivery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ops := &fakePasteOps{previous: "previous clipboard", present: true}
+	ops := &fakePasteOps{}
 	result, err := pasteWithContext(ctx, ops, 42, "sample text", func(context.Context) error {
 		cancel()
 		return ctx.Err()
 	}, nil)
-	if !errors.Is(err, platform.ErrCancelled) || result != (platform.PasteResult{TextDelivered: true, ClipboardRestored: true}) {
+	if !errors.Is(err, platform.ErrCancelled) || result != (platform.PasteResult{InputSubmitted: true, ClipboardRestored: true}) {
 		t.Fatalf("cancelled paste = %+v, %v", result, err)
 	}
-	want := []string{"owner", "snapshot-write", "focus", "send", "restore", "close-owner"}
+	want := []string{"owner", "snapshot-write", "focus", "verify-clipboard", "verify-input", "send", "restore", "close-owner"}
 	if !reflect.DeepEqual(ops.calls, want) {
 		t.Fatalf("calls = %v, want %v", ops.calls, want)
 	}

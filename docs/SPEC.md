@@ -29,6 +29,21 @@ Users keep reusable strings such as email addresses, commands, templates, and pr
 4. PasteSlot closes the popup, returns focus to the prior target when the OS permits, and pastes the slot text.
 5. Clipboard preservation/restoration follows the adapter's documented and tested behavior; failure must not silently lose the user's prior clipboard contents.
 
+On Windows, PasteSlot sends short single-line slots to the target as Unicode
+keyboard input. It uses this route for valid text of up to 4,096 UTF-16 code
+units with no control characters or line separators. PasteSlot leaves the
+clipboard untouched on that route. Keyboard selection commits when Enter or
+the quick key is released.
+
+Longer slots and text with tabs, line breaks, or other control characters use
+clipboard paste. PasteSlot preserves empty and standard text clipboards,
+including Unicode, ANSI, OEM text and locale, while it can verify clipboard
+ownership and sequence. Windows paste text uses CRLF line endings while saved
+text keeps its original line endings. Other clipboard formats cause a visible
+refusal before any write or input. Windows paste rejects embedded NUL and
+invalid UTF-8. Input submission is reported separately from delivery because
+Windows does not acknowledge insertion into the destination field.
+
 ### Save selected text to a slot
 
 1. User selects text in another application and presses the configured save shortcut (initial default `Ctrl+Shift+C`).
