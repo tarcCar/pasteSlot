@@ -83,7 +83,10 @@ These contracts are in `internal/platform/platform.go`; they are not a GOUI API 
 - `TargetToken` is opaque to shared workflow code; the OS adapter owns its mapping and lifetime.
 - `TextCapture` exposes non-empty `CaptureResult.Text` only for a fresh explicit copy. On error it never exposes clipboard text, but may report that copy input could have changed the clipboard. Freshness evidence and clipboard restoration limitations remain adapter-specific.
 - `CaptureOptions.AllowClipboardReplacement` is one-operation consent, never a persisted preference. When false, unsupported clipboard formats fail before copy injection. When true, adapters still verify a fresh sequence and target-process owner, skip restoration, and return `ClipboardRestored: false` on success.
-- `PasteResult` reports text delivery and clipboard restoration separately so partial completion is visible. The adapter coordinates clipboard writes, focus, timing, and paste simulation.
+- `PasteResult` reports complete input submission, possible partial delivery,
+  and clipboard state separately. An adapter reports text delivery when its
+  platform can verify it. The Windows adapter reports input submission from
+  `SendInput` and treats target insertion as unverified.
 - Capabilities should expose unsupported operation explicitly for platforms where OS policy prevents it.
 
 Prefer context cancellation, bounded waits, and explicit errors. Do not block the GOUI event thread while waiting on clipboard or native input operations.
@@ -97,6 +100,22 @@ Prefer context cancellation, bounded waits, and explicit errors. Do not block th
 3. User selects a non-empty slot; coordinator starts a paste operation and prevents duplicate triggers.
 4. UI hides/closes according to proven GOUI window behavior; adapter restores target focus where supported and performs paste.
 5. Report success/failure. Apply clipboard restoration only according to tested adapter semantics.
+
+The Windows runner commits paste keyboard selections on GOUI key release while
+the picker still has focus. It verifies the picker is hidden before dispatching
+native work. The native adapter revalidates the target token and verifies
+foreground and modifier state before sending input.
+
+The Windows adapter chooses the output method before clipboard access. Eligible
+single-line slots use a bounded batch of Unicode key-down and key-up pairs.
+Notepad receives one character at a time with a 35 ms interval and a fresh
+focus check before each character. Native trials found that unpaced input
+and a 5 ms interval could alter text in Notepad. Other supported text uses Ctrl+V with a temporary Windows text payload. The
+clipboard transaction copies all supported text representations and locale,
+compares the post-close sequence and owner before sending and restoring, and
+leaves newer clipboard writes intact. It refuses files, images, and other
+unpreservable formats before replacing the clipboard. Partial submission
+requires the user to check the target before retrying.
 
 ### Save selected text
 

@@ -123,6 +123,8 @@ func runOwned() error {
 				var pasteTarget contract.TargetToken
 				var saveTarget contract.TargetToken
 				var cancelPicker func()
+				var selectPasteSlot func(string)
+				var pasteSelection pickerSelection
 				lostPickerFocus := false
 				saveClipboardMayHaveChanged := false
 				popupMode := appcore.ModePaste
@@ -137,11 +139,17 @@ func runOwned() error {
 					workflowRevision.Update(func(value uint64) uint64 { return value + 1 })
 					app.Post(func() { app.Post(focusPicker) })
 				}
-				hidePicker := func() {
+				hidePicker := func() bool {
+					pasteSelection.detach()
 					if window := app.FindWindow(pickerWindowID); window != nil {
 						window.RequestState(gui.WindowStateHidden)
+						if window.State() != gui.WindowStateHidden {
+							app.RequestUpdate()
+							return false
+						}
 					}
 					app.RequestUpdate()
+					return true
 				}
 				showPicker := func(onFailure func()) {
 					if window := app.FindWindow(mainWindowID); window != nil {
@@ -159,9 +167,24 @@ func runOwned() error {
 								onFailure()
 							} else {
 								focusPicker()
+								if popupMode == appcore.ModePaste {
+									widget := app.FindWidget(pickerWindowID, "picker-focus")
+									if widget == nil {
+										onFailure()
+										return
+									}
+									pasteSelection.attach(widget, func(slotID string) {
+										if current := app.FindWindow(pickerWindowID); current == window && current.Focused() && popupVisible.Peek() {
+											selectPasteSlot(slotID)
+										}
+									})
+								}
 								window.ConnectFocus(func(focused bool) {
 									if focused {
 										return
+									}
+									if app.FindWindow(pickerWindowID) == window {
+										pasteSelection.clear()
 									}
 									app.Post(func() {
 										if current := app.FindWindow(pickerWindowID); current == window && !current.Focused() && cancelPicker != nil &&
@@ -316,7 +339,8 @@ func runOwned() error {
 						},
 					)
 				}
-				selectPasteSlot := func(slotID string) {
+				selectPasteSlot = func(slotID string) {
+					pasteSelection.clear()
 					effect, err := selectPasteEffect(coordinator, slotID)
 					if err != nil {
 						lastAction.Set("That slot is unavailable for pasting.")
@@ -325,19 +349,27 @@ func runOwned() error {
 					target := pasteTarget
 					pasteTarget = ""
 					popupVisible.Set(false)
-					name := slotName(coordinator.State().Config, effect.SlotID)
-					lastAction.Set("Pasting the " + name + ".")
-					hidePicker()
+					lastAction.Set("Inserting slot text.")
+					if !hidePicker() {
+						completePasteEffect(coordinator, effect.ID, false)
+						surfaceTrayFailure("The slot picker could not be hidden. Try opening PasteSlot again.", lastAction.Set, showMainWindow)
+						return
+					}
 					runAsyncWithUI(app.Post,
 						func() (contract.PasteResult, error) {
 							return hotkeys.PasteText(context.Background(), target, effect.Text)
 						},
 						func(result contract.PasteResult, err error) {
-							succeeded := result.TextDelivered
+							succeeded := result.InputSubmitted || result.TextDelivered
 							if !completePasteEffect(coordinator, effect.ID, succeeded) {
 								return
 							}
-							lastAction.Set(pasteCompletionMessage(name, result, err))
+							message := pasteCompletionMessage(result, err)
+							if err != nil || !succeeded || result.TextDeliveryAmbiguous {
+								surfaceTrayFailure(message, lastAction.Set, showMainWindow)
+							} else {
+								lastAction.Set(message)
+							}
 						},
 					)
 				}
@@ -716,14 +748,14 @@ func runOwned() error {
 						return pasteui.OverwriteConfirmation(slotName(state.Config, state.SelectedSlotID), confirmOverwrite, declineOverwrite, cancelSave)
 					}
 					if popupVisible.Get() {
-						selectSlot := selectPasteSlot
-						cancel := cancelPaste
-						if popupMode == appcore.ModeSave {
-							selectSlot = selectSaveSlot
-							cancel = cancelSave
-						}
 						state := coordinator.State()
-						popup, popupErr := pasteui.PopupWithCapture(popupMode, state.Config.Slots, state.CapturedText, selectSlot, cancel)
+						var popup ui.View
+						var popupErr error
+						if popupMode == appcore.ModePaste {
+							popup, popupErr = pasteui.PopupWithDeferredSelection(state.Config.Slots, selectPasteSlot, cancelPaste, pasteSelection.arm, pasteSelection.clear)
+						} else {
+							popup, popupErr = pasteui.PopupWithCapture(popupMode, state.Config.Slots, state.CapturedText, selectSaveSlot, cancelSave)
+						}
 						if popupErr != nil {
 							return ui.Label("Paste popup could not be created.")
 						}
@@ -1029,23 +1061,68 @@ func showBuildInfo(display func(title, message string) error) error {
 	return display("PasteSlot build information", buildinfo.Summary())
 }
 
-func pasteCompletionMessage(slotName string, result contract.PasteResult, err error) string {
-	if result.TextDeliveryAmbiguous {
+func pasteCompletionMessage(result contract.PasteResult, err error) string {
+	switch {
+	case result.TextDeliveryAmbiguous:
+		message := "Windows sent part of the input. Check the target before retrying."
+		if !result.ClipboardUntouched && !result.ClipboardRestored {
+			message += " Check the clipboard too."
+		}
+		return message
+	case result.InputSubmitted || result.TextDelivered:
+		if result.ClipboardUntouched {
+			return "Windows queued the slot text. The clipboard was untouched."
+		}
 		if result.ClipboardRestored {
-			return "Paste may have occurred after partial input. Check the target before retrying."
+			return "Windows queued the paste shortcut and restored the clipboard."
 		}
-		return "Paste may have occurred after partial input. Check the target and clipboard before retrying."
+		return "Windows queued the paste shortcut. Check the target and clipboard before retrying."
 	}
-	if result.TextDelivered && result.ClipboardRestored {
-		if err != nil {
-			return "Text was pasted and clipboard contents were restored; the operation ended early."
+	var failure *contract.Failure
+	if !errors.As(err, &failure) {
+		return "Paste stopped before sending input. Try again."
+	}
+	message := pasteFailureMessage(failure.Stage, err)
+	if hasClipboardRestoreFailure(err) {
+		message += " Check the clipboard before retrying."
+	}
+	return message
+}
+
+func pasteFailureMessage(stage contract.FailureStage, err error) string {
+	switch {
+	case errors.Is(err, contract.ErrClipboardNotPreservable):
+		return "Paste stopped to preserve your clipboard. Copy plain text and try again."
+	case stage == contract.FailureStageClipboardOpen:
+		return "Windows could not open the clipboard. Try again."
+	case stage == contract.FailureStageClipboardSequence:
+		return "The clipboard changed before PasteSlot could send input. Try again."
+	case stage == contract.FailureStageClipboardSnapshot:
+		return "Windows could not prepare the clipboard for paste. Try again."
+	case stage == contract.FailureStageTargetResolution, stage == contract.FailureStageForegroundCheck:
+		return "PasteSlot could not return to the target. Focus the field and try again."
+	case stage == contract.FailureStagePasteModifiers:
+		return "Release Ctrl, Shift, Alt and Windows keys, then try again."
+	case stage == contract.FailureStagePasteText:
+		return "Windows could not insert the text in that slot."
+	case stage == contract.FailureStagePasteInput:
+		return "Windows blocked the input. Focus a regular, non-elevated window and try again."
+	default:
+		return "Paste stopped before sending input. Try again."
+	}
+}
+
+func hasClipboardRestoreFailure(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, cause := range joined.Unwrap() {
+			if hasClipboardRestoreFailure(cause) {
+				return true
+			}
 		}
-		return "Pasted the " + slotName + "; previous clipboard contents were restored."
+		return false
 	}
-	if result.TextDelivered {
-		return "Text was pasted, but clipboard contents changed or could not be restored."
-	}
-	return "Paste failed before text delivery."
+	var failure *contract.Failure
+	return errors.As(err, &failure) && failure.Stage == contract.FailureStageClipboardRestore
 }
 
 func saveCaptureFailureMessage(err error, clipboardMayHaveChanged bool) string {

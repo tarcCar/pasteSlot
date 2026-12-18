@@ -50,6 +50,9 @@ const (
 	FailureStageShortcutRelease   FailureStage = "shortcut_release"
 	FailureStageForegroundCheck   FailureStage = "foreground_check"
 	FailureStageCopyInput         FailureStage = "copy_input"
+	FailureStagePasteInput        FailureStage = "paste_input"
+	FailureStagePasteModifiers    FailureStage = "paste_modifiers"
+	FailureStagePasteText         FailureStage = "paste_text"
 	FailureStageClipboardWait     FailureStage = "clipboard_wait"
 	FailureStageClipboardOwner    FailureStage = "clipboard_owner"
 	FailureStageClipboardOpen     FailureStage = "clipboard_open"
@@ -230,13 +233,13 @@ type TextCapture interface {
 	CaptureSelectedText(context.Context, TargetToken, CaptureOptions) (CaptureResult, error)
 }
 
-// PasteResult separates text delivery from clipboard restoration. If an input
-// sequence may have delivered text but the adapter cannot prove it did,
-// TextDeliveryAmbiguous is true and TextDelivered remains false.
+// PasteResult separates input submission, observed delivery, and clipboard state.
 type PasteResult struct {
+	InputSubmitted        bool // The OS queued the complete input sequence.
 	TextDelivered         bool
-	TextDeliveryAmbiguous bool
+	TextDeliveryAmbiguous bool // Part of the sequence was queued and may have inserted text.
 	ClipboardRestored     bool
+	ClipboardUntouched    bool // The adapter did not write to the clipboard.
 }
 
 // TextPaster pastes text into a captured target and reports delivery and
