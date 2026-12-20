@@ -1,22 +1,46 @@
-# PasteSlot
-
-PasteSlot keeps reusable text in local slots so you can paste it with a keyboard shortcut. The Windows x64 app has a system tray menu and starts with ten editable slots for snippets such as email addresses, commands, and templates.
+<p align="center">
+  <img src="internal/ui/pasteslot.png" alt="PasteSlot icon" width="96">
+</p>
+<h1 align="center">PasteSlot</h1>
+<p align="center">Ten reusable text slots, one paste shortcut.</p>
+<p align="center">
+  <a href="README.md">English</a> |
+  <a href="README.br.md">Português (Brasil)</a>
+</p>
 
 ## Quick demo
 
+[![The PasteSlot picker open over Chrome](docs/demo-preview.jpg)](docs/example.mp4)
+
 [Watch the PasteSlot demo (MP4)](docs/example.mp4)
 
-## Run on Windows
+---
 
-With Go 1.24 or newer installed, run this from the repository root in PowerShell.
+## Installation
+
+On Windows x64, install Git and Go 1.24 or newer. From the repository root,
+run this in PowerShell to build the portable ZIP.
 
 ```powershell
 ./packaging/windows/build.ps1
 ```
 
-Extract `dist/PasteSlot-<version>-windows-amd64.zip` to a folder you own and run `pasteslot.exe`. The ZIP includes installation and removal instructions and third-party notices. See the [packaged instructions](packaging/windows/README.txt).
+## Desktop app
 
-## Save and paste your first slot
+Extract `dist/PasteSlot-<version>-windows-amd64.zip` to a folder you own and
+run `pasteslot.exe`. The ZIP includes installation and removal instructions and
+third-party notices. See the [packaged instructions](packaging/windows/README.txt).
+
+| Platform | Status |
+| --- | --- |
+| Windows x64 | Portable build available from source. Native acceptance checks are ongoing. |
+| macOS | [Experimental adapter](docs/MACOS_FEASIBILITY.md) |
+| Linux | [Experimental X11 adapter and Wayland investigation](docs/LINUX_FEASIBILITY.md) |
+
+## How to use PasteSlot
+
+PasteSlot starts with ten empty slots for snippets such as email addresses,
+commands, and templates.
 
 1. Right-click the PasteSlot icon in the Windows system tray and choose **Settings**. If the icon is hidden, open the tray overflow. You can also use **Settings** in the PasteSlot window.
 2. In **Slots**, select **Slot 1**. Give it a name such as `Greeting`, type or paste `Hello from PasteSlot!` into **Text**, and leave the quick key set to **1**.
@@ -28,14 +52,13 @@ To save existing text, copy it from its source and paste it into a slot’s **Te
 
 The default quick keys are **1–9** and **0**. Edit them in **Slots**, change the global paste shortcut in **Shortcuts**, or set the theme and **Start on Login** in **Preferences**. Choose **Quit** from the tray to close PasteSlot. If you plan to move or remove the executable, turn off **Start on Login** first.
 
-## Clipboard, privacy, and platform status
+## Documentation
 
 - Short single-line slots are typed directly, leaving the clipboard untouched. Longer text and text with line breaks or tabs use clipboard paste. PasteSlot skips clipboard paste if the current clipboard contains formats it cannot preserve.
 - PasteSlot stores slots and settings in `%APPDATA%\PasteSlot\config.json`. The file contains unencrypted plain text and remains after removing the app. PasteSlot has no clipboard history, account, telemetry, or network dependency. See the [user guide](docs/USER_GUIDE.md) for configuration and recovery.
 - Direct typing has been verified in Notepad and Chrome’s address bar. Native clipboard restoration, additional target apps, and full Windows acceptance still have open checks. See the [Windows verification record](docs/TASKS.md#windows-direct-typing--2026-12-18).
-- macOS and Linux X11 adapters are experimental. Wayland is under investigation. See the [macOS feasibility report](docs/MACOS_FEASIBILITY.md) and [Linux feasibility report](docs/LINUX_FEASIBILITY.md).
 
-## Develop and test
+## Development
 
 PasteSlot uses Go 1.24 or newer and pins GOUI v0.8.2 in `go.mod`. Run from Windows PowerShell.
 
